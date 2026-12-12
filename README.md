@@ -31,9 +31,50 @@ The long-term objective is a searchable, interconnected record of a life: querya
 
 The initial release is Phases 1–2: a fully functional diary with no AI dependency, then self-hosted semantic retrieval layered on top. Phase 6 items and everything in [§12 Non-goals](docs/SPEC.md#12-explicit-non-goals-for-the-initial-release) are deliberately excluded from the initial release.
 
+## Using Chronicle
+
+Chronicle is a **local application** — nothing is hosted anywhere. A small Python service runs on your machine, reads and writes plain Markdown files in a folder you choose, and serves the journal interface at `http://localhost:8000`. Your notes live on your disk, directly openable in Obsidian or any text editor; the service is just a window onto them. In Phase 2, Khoj and Ollama join as additional local services (also on your machine) to add natural-language search.
+
+Requirements: Python 3.10+, Node.js 18+ (Node is only needed to build the frontend).
+
+### Development
+
+```bash
+# Backend — API on http://localhost:8000
+pip install -r backend/requirements.txt
+uvicorn chronicle.main:app --reload --app-dir backend
+
+# Frontend — dev server on http://localhost:5173 (proxies /api to the backend)
+cd frontend
+npm install
+npm run dev
+```
+
+### Everyday use (single process)
+
+```bash
+cd frontend && npm run build        # once, and after frontend changes
+uvicorn chronicle.main:app --app-dir backend
+# open http://localhost:8000
+```
+
+The backend serves the built frontend, so a single process runs the whole app.
+
+### Where notes live
+
+The archive location is controlled by the `CHRONICLE_ARCHIVE` environment variable (default: `~/Chronicle`, i.e. `%USERPROFILE%\Chronicle` on Windows). The standard folder structure is created automatically on first start — see [spec §4.1](docs/SPEC.md#41-directory-structure).
+
+### Tests
+
+```bash
+cd backend
+python -m pip install -r requirements-dev.txt
+python -m pytest
+```
+
 ## Status
 
-Specification complete; no implementation yet. Next step: Phase 1.
+Phase 1 scaffold in progress on `feature/phase-1-core-diary` — see #1. Not yet usable end-to-end.
 
 ## Licence
 
