@@ -1,15 +1,28 @@
 import { useCallback, useEffect, useState } from "react";
 import { NavLink, Route, Routes } from "react-router-dom";
+import LoginGate from "./components/LoginGate";
 import QuickCaptureModal from "./components/QuickCaptureModal";
 import ArchivePage from "./pages/ArchivePage";
 import Explore from "./pages/Explore";
 import Journal from "./pages/Journal";
 import NotePage from "./pages/NotePage";
 import Search from "./pages/Search";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import type { NoteInfo } from "./types";
 
 type Theme = "light" | "dark";
+
+/**
+ * Phase 2 bootstrap state: the frontend probes /api/auth/session on load.
+ * - "ok": no sign-in needed (auth off, or a valid session already exists)
+ * - "required": the API demands a session → show the sign-in gate
+ * - "offline": the API could not be reached at all
+ */
+type AuthState =
+  | { status: "checking" }
+  | { status: "ok" }
+  | { status: "required" }
+  | { status: "offline"; message: string };
 
 export default function App() {
   const [notes, setNotes] = useState<NoteInfo[]>([]);
@@ -18,6 +31,7 @@ export default function App() {
   );
   const [captureOpen, setCaptureOpen] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
+  const [auth, setAuth] = useState<AuthState>({ status: "checking" });
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -28,9 +42,47 @@ export default function App() {
     api
       .notes()
       .then(setNotes)
-      .catch(() => setNotes([]));
+      .catch((err: ApiError | Error) => {
+        if (err instanceof ApiError && err.kind === "auth") {
+          setAuth({ status: "required" });
+        } else {
+          setNotes([]);
+        }
+      });
   }, []);
-  useEffect(refreshNotes, [refreshNotes]);
+
+  // Probe the API before anything else; load notes only once usable.
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .authSession()
+      .then((session) => {
+        if (cancelled) return;
+        setAuth(
+          session.auth_required && !session.authenticated
+            ? { status: "required" }
+            : { status: "ok" },
+        );
+      })
+      .catch((err: ApiError | Error) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.kind === "auth") {
+          setAuth({ status: "required" });
+        } else {
+          setAuth({
+            status: "offline",
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (auth.status === "ok") refreshNotes();
+  }, [auth, refreshNotes]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -47,6 +99,34 @@ export default function App() {
     setFlash(message);
     window.setTimeout(() => setFlash(null), 2500);
   }, []);
+
+  if (auth.status === "checking") {
+    return (
+      <div className="gate-wrap">
+        <div className="pane muted">Connecting to the Chronicle API…</div>
+      </div>
+    );
+  }
+
+  if (auth.status === "offline") {
+    return (
+      <div className="gate-wrap">
+        <div className="pane">
+          <h2>Chronicle is offline</h2>
+          <p className="error-text">{auth.message}</p>
+          <p className="muted">
+            The backend is not reachable from this build. Once it is deployed
+            (see docs/DEPLOYMENT.md), set VITE_API_BASE_URL to the API origin
+            and rebuild.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (auth.status === "required") {
+    return <LoginGate onAuthenticated={() => setAuth({ status: "ok" })} />;
+  }
 
   return (
     <div className="app">
@@ -97,7 +177,7 @@ export default function App() {
             <Route path="/archive" element={<ArchivePage notes={notes} />} />
             <Route
               path="/note"
-              element={<NotePage notes={notes} theme={theme} />}
+              element={<NotePage notes={notes} theme={theme} />
             />
           </Routes>
         </div>

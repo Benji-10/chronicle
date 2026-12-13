@@ -1,0 +1,42 @@
+/*
+ * Auth gate and offline states (Phase 2: authenticated access).
+ * Kept separate from styles.css so each file stays reviewable; both are
+ * imported globally from main.tsx.
+ */
+
+.auth-gate,
+.gate-wrap {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.auth-card {
+  width: min(400px, 92vw);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auth-card h2,
+.gate-wrap h2 {
+  margin: 0;
+}
+
+.auth-card input {
+  width: 100%;
+}
+
+.auth-card .row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.gate-wrap .pane {
+  width: min(560px, 92vw);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
