@@ -132,6 +132,14 @@ textarea:focus {
   height: 100%;
 }
 
+.main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
 .sidebar {
   width: 216px;
   flex: none;
@@ -192,8 +200,16 @@ textarea:focus {
 .content {
   flex: 1;
   min-width: 0;
-  height: 100%;
+  min-height: 0;
   overflow: auto;
+}
+
+/* Mobile shell — hidden on desktop; revealed by the media query at the end */
+
+.mobilebar,
+.bottomnav,
+.calendar-toggle {
+  display: none;
 }
 
 /* Journal */
@@ -617,32 +633,93 @@ textarea:focus {
 @media (max-width: 820px) {
   .app {
     flex-direction: column;
+    height: 100dvh;
   }
 
   .sidebar {
-    width: 100%;
-    flex-direction: row;
+    display: none;
+  }
+
+  .mobilebar {
+    display: flex;
     align-items: center;
-    overflow-x: auto;
-    border-right: none;
+    justify-content: space-between;
+    flex: none;
+    padding: 10px 14px;
+    padding-top: calc(10px + env(safe-area-inset-top));
+    background: var(--panel);
     border-bottom: 1px solid var(--border);
   }
 
-  .sidebar h1 {
-    margin: 0 10px 0 0;
+  .mobilebar h1 {
+    margin: 0;
     font-size: 18px;
-    white-space: nowrap;
+    color: var(--accent);
   }
 
-  .sidebar a,
-  .sidebar button {
-    width: auto;
-    white-space: nowrap;
+  .mobilebar .theme {
+    color: var(--muted);
+    font-size: 13px;
   }
 
-  .sidebar .theme {
-    margin-top: 0;
-    margin-left: auto;
+  .main {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .bottomnav {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    align-items: center;
+    flex: none;
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    padding: 4px 8px calc(4px + env(safe-area-inset-bottom));
+  }
+
+  .bottomnav a {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 0;
+    text-decoration: none;
+    color: var(--muted);
+    font-size: 11px;
+    border-radius: 8px;
+  }
+
+  .bottomnav a.active {
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  .bottomnav .fab {
+    width: 52px;
+    height: 52px;
+    margin: -26px auto 0;
+    border: none;
+    border-radius: 50%;
+    background: var(--accent);
+    color: #fdfcf9;
+    font-size: 26px;
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  }
+
+  .calendar-toggle {
+    display: inline-block;
+  }
+
+  .journal-side {
+    display: none;
+  }
+
+  .journal-side.calendar-open {
+    display: block;
   }
 
   .journal,
@@ -652,6 +729,31 @@ textarea:focus {
   }
 
   .journal-main {
-    min-height: 70vh;
+    min-height: 60vh;
+  }
+
+  /* Quick capture becomes a bottom sheet */
+
+  .modal-backdrop {
+    align-items: flex-end;
+    padding-top: 0;
+  }
+
+  .modal {
+    width: 100%;
+    border-radius: 14px 14px 0 0;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom));
+  }
+
+  .modal .row {
+    flex-wrap: wrap;
+  }
+
+  .flash {
+    bottom: calc(84px + env(safe-area-inset-bottom));
+  }
+
+  .note-page {
+    padding: 12px;
   }
 }

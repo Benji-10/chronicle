@@ -11,7 +11,7 @@ interface QuickCaptureModalProps {
 /**
  * Global quick entry (spec §5.4): a short observation is appended,
  * timestamped, to today's note by default or to a chosen destination.
- * Open with Alt+Q, the sidebar button or the mobile FAB — one tap away.
+ * Open with Alt+Q or the sidebar button.
  */
 export default function QuickCaptureModal({
   notes,

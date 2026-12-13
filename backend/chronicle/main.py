@@ -133,6 +133,8 @@ def rename_note(body: RenameNoteBody) -> dict:
         return archive.rename_note(_root(), body.old_path, body.new_path)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
