@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Node
+node_modules/
+frontend/dist/
+
+# PWA icons are generated at build time (see frontend/scripts/gen-icons.mjs)
+frontend/public/icons/
+
+# Local env files (VITE_API_BASE_URL etc.); .env.example stays tracked
+.env
+.env.*
+!.env.example
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Chronicle runtime artifacts (only relevant if the archive lives inside the repo)
+System/Index/
+System/Logs/

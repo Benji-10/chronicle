@@ -6,34 +6,109 @@ Chronicle is a personal life archive designed to record, organise, connect and r
 
 Three commitments shape the design:
 
-- **Local-first & private** — notes and AI processing stay on your machine; localhost-only by default, no telemetry, no external AI providers.
-- **Human-readable storage** — everything is ordinary, Obsidian-compatible Markdown, so the archive remains usable even if Chronicle itself disappears.
-- **Zero monetary cost** — free, open-source components only: React + TypeScript, FastAPI, SQLite, self-hosted Khoj, Ollama. No paid APIs, subscriptions or hosted infrastructure.
+- **Self-hosted & private** — the archive and all AI inference run on infrastructure you control: a mobile-first PWA on Netlify talking over HTTPS to your own Oracle Cloud free-tier VM. No external AI providers, no telemetry.
+- **Human-readable storage** — everything is ordinary, Obsidian-compatible Markdown, so the archive remains usable — and portable, and exportable — even if Chronicle itself disappears.
+- **Zero monetary cost** — free, open-source components only: React + TypeScript, FastAPI, SQLite, self-hosted Khoj, Ollama, Netlify free tier, Oracle Cloud Always Free. No paid APIs, subscriptions or hosted infrastructure.
 
-The long-term objective is a searchable, interconnected record of a life: queryable in natural language, with answers that cite the original notes they came from.
+The long-term objective is a searchable, interconnected record of a life: queryable in natural language, with answers that cite the original notes they came from, from your phone or your laptop.
 
 > The user writes naturally. The application handles storage, organisation and linking. AI makes the archive searchable and helps rediscover information. The original writing remains the authoritative record.
 
+## Architecture
+
+```text
+Phone / laptop — installed PWA or browser
+        │  HTTPS
+        ▼
+Netlify — static frontend (React build)
+        │  HTTPS — REST API only
+        ▼
+Oracle Cloud Always Free VM (Ampere A1, 2 OCPU / 12 GB)
+ ├── Reverse proxy (TLS)            ← only 80/443 public
+ ├── Chronicle API (FastAPI) + Markdown archive + SQLite
+ ├── Khoj + PostgreSQL/pgvector     (semantic search)
+ └── Ollama                         (optional, resource permitting)
+```
+
+The frontend is host- and backend-independent: it communicates only through the
+REST API with a configurable base URL (`VITE_API_BASE_URL`), so the same build
+runs against localhost in development and the Oracle VM in production. Markdown
+files are the source of truth; every index and embedding is rebuildable from
+them. Full details: [spec v1.1](docs/SPEC.md) and
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) (target topology — the cloud side is
+provisioned in Phase 2, not yet).
+
 ## Documentation
 
-- **[Requirements specification v1.0](docs/SPEC.md)** — full scope: architecture, Markdown storage format, UI, semantic retrieval design, photo integration, milestones and acceptance criteria.
+- **[Requirements specification v1.1](docs/SPEC.md)** — full scope: architecture, Markdown storage format, UI, semantic retrieval design, photo integration, milestones and acceptance criteria.
+- **[Deployment architecture](docs/DEPLOYMENT.md)** — the Netlify + Oracle Cloud target topology, security posture and backup plan.
 
 ## Roadmap
 
 | Phase | Scope | Priority | Tracking |
 | ----- | ----- | -------- | -------- |
 | 1 | Core diary application | P0 | #1 |
-| 2 | Khoj integration | P0 | #2 |
+| 2 | Cloud deployment, secure access & Khoj integration | P0 | #2 |
 | 3 | Retrieval evaluation | P1 | #3 |
-| 4 | Archive exploration | P1 | #4 |
+| 4 | Archive exploration & mobile experience | P1 | #4 |
 | 5 | Photo integration | P2 | #5 |
 | 6 | Further integrations | P3 | #6 |
 
-The initial release is Phases 1–2: a fully functional diary with no AI dependency, then self-hosted semantic retrieval layered on top. Phase 6 items and everything in [§12 Non-goals](docs/SPEC.md#12-explicit-non-goals-for-the-initial-release) are deliberately excluded from the initial release.
+The initial release is Phases 1–2: a fully functional diary with no AI dependency, then deployment to the free-tier cloud stack with self-hosted semantic retrieval layered on top. Phase 6 items and everything in [§12 Non-goals](docs/SPEC.md#12-explicit-non-goals-for-the-initial-release) are deliberately excluded from the initial release.
+
+## Using Chronicle
+
+During Phase 1, development runs **entirely on localhost** — nothing is hosted anywhere yet. A small Python service reads and writes plain Markdown files in a folder you choose and serves the API; the React frontend is a mobile-first PWA you run in a dev server or build and serve from the same process. Your notes live on your disk, directly openable in Obsidian or any text editor; the service is just a window onto them.
+
+Requirements: Python 3.10+, Node.js 18+ (Node is only needed to build the frontend).
+
+### Development
+
+```bash
+# Backend — API on http://localhost:8000
+pip install -r backend/requirements.txt
+uvicorn chronicle.main:app --reload --app-dir backend
+
+# Frontend — dev server on http://localhost:5173 (proxies /api to the backend)
+cd frontend
+npm install
+npm run dev
+```
+
+### Everyday use (single process)
+
+```bash
+cd frontend && npm run build        # once, and after frontend changes
+uvicorn chronicle.main:app --app-dir backend
+# open http://localhost:8000 — installable as a PWA from the browser
+```
+
+The backend serves the built frontend, so a single process runs the whole app.
+
+### Pointing the frontend at a different backend
+
+The frontend talks to the backend exclusively through the REST API. Its origin
+defaults to same-origin (dev proxy or single-process mode); set
+`VITE_API_BASE_URL` (see `frontend/.env.example`) to target a deployed backend,
+e.g. when hosting on Netlify. On the backend side, add the frontend's origin to
+`CHRONICLE_CORS_ORIGINS`. This is the boundary that lets the Oracle VM arrive
+in Phase 2 without frontend changes.
+
+### Where notes live
+
+The archive location is controlled by the `CHRONICLE_ARCHIVE` environment variable (default: `~/Chronicle`, i.e. `%USERPROFILE%\Chronicle` on Windows). The standard folder structure is created automatically on first start — see [spec §4.1](docs/SPEC.md#41-directory-structure).
+
+### Tests
+
+```bash
+cd backend
+python -m pip install -r requirements-dev.txt
+python -m pytest
+```
 
 ## Status
 
-Specification complete; no implementation yet. Next step: Phase 1.
+Phase 1 scaffold in progress on `feature/phase-1-core-diary` (PR #7) — see #1. Architecture revised to the cloud-hosted PWA direction in spec v1.1; the cloud backend is provisioned in Phase 2 (#2).
 
 ## Licence
 
