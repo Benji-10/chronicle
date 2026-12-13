@@ -177,7 +177,7 @@ export default function App() {
             <Route path="/archive" element={<ArchivePage notes={notes} />} />
             <Route
               path="/note"
-              element={<NotePage notes={notes} theme={theme} />
+              element={<NotePage notes={notes} theme={theme} />}
             />
           </Routes>
         </div>
