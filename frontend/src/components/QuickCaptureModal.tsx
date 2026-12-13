@@ -11,7 +11,7 @@ interface QuickCaptureModalProps {
 /**
  * Global quick entry (spec §5.4): a short observation is appended,
  * timestamped, to today's note by default or to a chosen destination.
- * Open with Alt+Q or the sidebar button.
+ * Open with Alt+Q, the sidebar button or the mobile FAB — one tap away.
  */
 export default function QuickCaptureModal({
   notes,
@@ -50,6 +50,7 @@ export default function QuickCaptureModal({
           rows={4}
           value={text}
           placeholder="A thought, event or observation…"
+          enterKeyHint="done"
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -78,7 +79,7 @@ export default function QuickCaptureModal({
             disabled={saving || !text.trim()}
             onClick={() => void submit()}
           >
-            {saving ? "Saving…" : "Capture (Ctrl+Enter)"}
+            {saving ? "Saving…" : "Capture"}
           </button>
         </div>
         {status && <p className="error-text">{status}</p>}

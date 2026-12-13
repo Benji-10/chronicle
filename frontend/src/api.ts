@@ -1,7 +1,25 @@
 import type { Backlink, NoteDetail, NoteInfo, SearchHit, TreeNode } from "./types";
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, init);
+/**
+ * Base URL of the Chronicle backend (spec v1.1 §3.2). Empty string means
+ * same origin, which covers:
+ *  - local development (the Vite dev server proxies /api to the backend)
+ *  - single-process mode (the backend serves the built frontend itself)
+ * When the frontend is deployed separately (e.g. Netlify), set
+ * VITE_API_BASE_URL to the backend's HTTPS origin at build time. This is the
+ * single boundary that lets the backend move without frontend changes.
+ */
+export const API_BASE = (
+  (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? ""
+).replace(/\/+$/, "");
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  // Credentials are included so the API can require authentication once it is
+  // deployed (Phase 2); same-origin requests are unaffected.
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    credentials: "include",
+  });
   if (!response.ok) {
     let detail = response.statusText;
     const body = (await response.json().catch(() => null)) as {
@@ -24,7 +42,10 @@ function jsonInit(method: string, body: unknown): RequestInit {
 }
 
 export const api = {
-  health: () => request<{ status: string; archiveRoot: string }>("/api/health"),
+  health: () =>
+    request<{ status: string; app: string; version: string }>(
+      "/api/health"
+    ),
   notes: () => request<NoteInfo[]>("/api/notes"),
   tree: () => request<TreeNode>("/api/notes/tree"),
   note: (path: string) =>

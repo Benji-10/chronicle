@@ -46,6 +46,9 @@ export default function Journal({ notes, theme }: JournalProps) {
   const [params, setParams] = useSearchParams();
   const dateIso = params.get("date") ?? todayIso();
   const [backlinks, setBacklinks] = useState<Backlink[]>([]);
+  // On phones the calendar is collapsed by default to give the editor room;
+  // it is always visible on desktop (CSS controls visibility).
+  const [calendarOpen, setCalendarOpen] = useState(false);
   const loadDaily = useCallback(() => api.daily(dateIso), [dateIso]);
 
   const noteDates = useMemo(
@@ -64,12 +67,20 @@ export default function Journal({ notes, theme }: JournalProps) {
 
   return (
     <div className="journal">
-      <aside className="journal-side">
+      <aside className={calendarOpen ? "journal-side calendar-open" : "journal-side"}>
         <Calendar selected={dateIso} noteDates={noteDates} onPick={pick} />
       </aside>
       <main className="journal-main">
         <header className="date-nav">
           <div className="date-buttons">
+            <button
+              type="button"
+              className="calendar-toggle"
+              aria-expanded={calendarOpen}
+              onClick={() => setCalendarOpen((open) => !open)}
+            >
+              {calendarOpen ? "Hide calendar" : "Calendar"}
+            </button>
             <button
               type="button"
               onClick={() => pick(shiftIso(dateIso, -1))}

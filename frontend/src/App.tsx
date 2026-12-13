@@ -73,23 +73,51 @@ export default function App() {
           {theme === "light" ? "Dark theme" : "Light theme"}
         </button>
       </nav>
-      <div className="content">
-        <Routes>
-          <Route path="/" element={<Journal notes={notes} theme={theme} />} />
-          <Route
-            path="/explore"
-            element={
-              <Explore notes={notes} theme={theme} onNotesChanged={refreshNotes} />
-            }
-          />
-          <Route path="/search" element={<Search />} />
-          <Route path="/archive" element={<ArchivePage notes={notes} />} />
-          <Route
-            path="/note"
-            element={<NotePage notes={notes} theme={theme} />}
-          />
-        </Routes>
+      <div className="main">
+        <header className="mobilebar">
+          <h1>Chronicle</h1>
+          <button
+            type="button"
+            className="theme"
+            onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+          >
+            {theme === "light" ? "Dark" : "Light"}
+          </button>
+        </header>
+        <div className="content">
+          <Routes>
+            <Route path="/" element={<Journal notes={notes} theme={theme} />} />
+            <Route
+              path="/explore"
+              element={
+                <Explore notes={notes} theme={theme} onNotesChanged={refreshNotes} />
+              }
+            />
+            <Route path="/search" element={<Search />} />
+            <Route path="/archive" element={<ArchivePage notes={notes} />} />
+            <Route
+              path="/note"
+              element={<NotePage notes={notes} theme={theme} />}
+            />
+          </Routes>
+        </div>
       </div>
+      <nav className="bottomnav" aria-label="Primary">
+        <NavLink to="/" end>
+          Journal
+        </NavLink>
+        <NavLink to="/explore">Explore</NavLink>
+        <button
+          type="button"
+          className="fab"
+          aria-label="Quick capture"
+          onClick={() => setCaptureOpen(true)}
+        >
+          +
+        </button>
+        <NavLink to="/search">Search</NavLink>
+        <NavLink to="/archive">Archive</NavLink>
+      </nav>
       {captureOpen && (
         <QuickCaptureModal
           notes={notes}
