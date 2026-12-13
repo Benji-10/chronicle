@@ -1,0 +1,9 @@
+[Unit]
+Description=Chronicle keep-alive probe
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Best-effort on purpose: green when the API is up, silent otherwise.
+ExecStart=/bin/sh -c "/usr/bin/curl -fsS --max-time 10 http://127.0.0.1:8000/api/health -o /dev/null || true"

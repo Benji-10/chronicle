@@ -1,0 +1,12 @@
+[Unit]
+Description=Probe the Chronicle API every 10 minutes
+
+# Oracle reclaims idle Always Free instances; a small periodic request keeps
+# measurable activity on the box (best-effort, see DEPLOYMENT.md).
+
+[Timer]
+OnCalendar=*:0/10
+Persistent=true
+
+[Install]
+WantedBy=timers.target
