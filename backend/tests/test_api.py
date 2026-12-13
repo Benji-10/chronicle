@@ -69,3 +69,38 @@ def test_search_endpoint(client: TestClient):
 def test_path_escape_rejected(client: TestClient):
     response = client.get("/api/note", params={"path": "../../etc/passwd"})
     assert response.status_code == 400
+
+
+def test_cors_default_allows_dev_origins(client: TestClient):
+    # Default policy: the Vite dev server origins are allow-listed (spec v1.1 §3.2).
+    response = client.get(
+        "/api/health", headers={"Origin": "http://localhost:5173"}
+    )
+    assert response.headers["access-control-allow-origin"] == (
+        "http://localhost:5173"
+    )
+    assert response.headers["access-control-allow-credentials"] == "true"
+
+
+def test_cors_configurable_via_environment(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Once the frontend is deployed (e.g. Netlify), its origin is added via
+    # CHRONICLE_CORS_ORIGINS. The middleware reads this at startup, so this
+    # tests the config function directly (deployment sets the env at process
+    # start).
+    from chronicle import config
+
+    monkeypatch.setenv(
+        "CHRONICLE_CORS_ORIGINS",
+        "https://chronicle.example.netlify.app, https://other.example",
+    )
+    assert config.cors_origins() == [
+        "https://chronicle.example.netlify.app",
+        "https://other.example",
+    ]
+    monkeypatch.delenv("CHRONICLE_CORS_ORIGINS")
+    assert config.cors_origins() == [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ]

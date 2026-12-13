@@ -1,8 +1,13 @@
-"""Chronicle configuration: archive location and default structure.
+"""Chronicle configuration: archive location, CORS policy, default structure.
 
 The archive is a plain folder of Markdown files (Obsidian-compatible).
 Its location is controlled by the CHRONICLE_ARCHIVE environment variable
 and defaults to ~/Chronicle.
+
+Allowed CORS origins are controlled by CHRONICLE_CORS_ORIGINS (comma-
+separated). During development the Vite dev server origins are allowed by
+default; once the frontend is deployed separately (e.g. Netlify), its HTTPS
+origin must be listed there (spec v1.1 §3.2–3.3).
 """
 from __future__ import annotations
 
@@ -39,6 +44,20 @@ def archive_root() -> Path:
     env = os.environ.get("CHRONICLE_ARCHIVE")
     root = Path(env).expanduser() if env else Path.home() / "Chronicle"
     return root.resolve()
+
+
+def cors_origins() -> list[str]:
+    """Allowed CORS origins: $CHRONICLE_CORS_ORIGINS or local dev defaults.
+
+    Origins are comma-separated, e.g.
+    CHRONICLE_CORS_ORIGINS="https://chronicle.netlify.app". An explicit
+    list (never "*") because the API sends/receives credentials.
+    """
+    raw = os.environ.get("CHRONICLE_CORS_ORIGINS", "").strip()
+    origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
+    if origins:
+        return origins
+    return ["http://localhost:5173", "http://127.0.0.1:5173"]
 
 
 def settings_path(root: Path) -> Path:
