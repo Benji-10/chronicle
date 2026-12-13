@@ -4,10 +4,15 @@
 
 **Project Requirements Specification**
 
-Version: 1.0  
-Status: Initial development specification  
-Architecture: Local-first, open-source, zero-cost  
-Primary platform: Windows, with cross-platform support as a design goal
+Version: 1.1  
+Status: Revised architecture — cloud-hosted, mobile-first PWA  
+Architecture: Netlify-hosted PWA frontend + self-hosted backend (Oracle Cloud Always Free); zero ongoing cost  
+Primary platform: Mobile (installable PWA via iOS Safari and Android/desktop browsers)
+
+> **Changelog**
+>
+> - **v1.1 (2026-12-13):** Architecture direction revised from a fully local application to a cloud-hosted, mobile-first web application (PWA). Netlify hosts the frontend; an Oracle Cloud Always Free VM (Ampere A1, 2 OCPU / 12 GB target) hosts the backend, the Markdown archive and the self-hosted AI stack. Multi-device access, authentication, encrypted backups, installable PWA support and offline capture with synchronisation are added as requirements. The storage format (§4), AI retrieval design (§6) and photo integration scope (§7) are unchanged apart from hosting references.
+> - **v1.0 (2026-12-12):** Initial specification (local-first architecture).
 
 ---
 
@@ -38,12 +43,12 @@ Example queries:
 ## 1.2 Core principles
 
 1. **Zero monetary cost:** All mandatory software, databases, models and services must be free to use. No paid subscriptions, APIs or hosted infrastructure.
-2. **Local-first:** Personal information and AI processing should remain on the user's machine.
+2. **Self-hosted and private:** The archive and all AI processing must run on infrastructure controlled by the user (a personal VM), accessed over HTTPS. No third-party AI providers, no telemetry.
 3. **Human-readable storage:** Original notes must be stored as ordinary Markdown files.
 4. **Non-destructive AI:** AI must not silently modify, rewrite or delete original memories.
 5. **Interconnected information:** Notes should support internal links, backlinks and relationships.
 6. **Natural-language retrieval:** Users should not need to know database syntax or manually organise every entry.
-7. **Portability:** The archive must remain usable independently of Chronicle.
+7. **Portability:** The archive must remain usable independently of Chronicle, and independently of any particular host.
 8. **Incremental processing:** Only changed or new content should need re-indexing.
 9. **Evidence-based answers:** AI responses should link back to the original information supporting them.
 10. **Extensibility:** The architecture should allow future retrieval engines, models and external data integrations to be added without redesigning the storage format.
@@ -75,6 +80,9 @@ No functionality should silently fall back to a paid service.
 | Frontend | React + TypeScript + Vite | Open source |
 | Markdown editor | CodeMirror 6 | MIT |
 | Backend | Python + FastAPI | MIT |
+| Frontend hosting | Netlify (free tier) | Free for personal use |
+| Backend host | Oracle Cloud Always Free — Ampere A1 (2 OCPU / 12 GB) | Free tier |
+| Reverse proxy / TLS | Caddy or Nginx + Let's Encrypt | Open source |
 | Permanent storage | Markdown files | No licence required |
 | Application metadata | SQLite | Public domain |
 | AI retrieval | Khoj | AGPL-3.0 |
@@ -91,21 +99,21 @@ References:
 - [Qwen3 Embedding](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B)
 - [BGE-M3](https://huggingface.co/BAAI/bge-m3)
 - [SQLite licensing](https://www.sqlite.org/copyright.html)
+- [Oracle Cloud Always Free](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm)
 
 All model weights must have their individual licences checked. An open-source runtime does not automatically make every model it can run freely licensed.
 
-## 2.3 Offline requirements
+## 2.3 Connectivity and offline requirements
 
-After initial installation and model downloads:
+The backend is the authoritative archive and must be reachable over HTTPS for reading and editing. Oracle's Always Free tier is a best-effort environment (§3.3); the application must behave sensibly when the server is unreachable.
 
-- Daily note creation must work offline.
-- Note editing and linking must work offline.
-- Existing photographs must remain accessible offline.
-- Local AI retrieval must work offline.
+- Quick capture must work offline: entries composed without connectivity are queued on the device and synchronised when connectivity returns, with sensible conflict handling (§5.6).
+- Existing notes remain readable in the installed PWA shell where previously cached; the archive itself is not fully replicated to devices.
+- Local AI retrieval must work whenever the server is up, without external AI services.
 - No telemetry or analytics should transmit personal information.
 - No external API should be required for ordinary operation.
 
-Internet access may be used for software updates, initial model downloads and explicitly enabled optional integrations.
+Internet access is used for: deployments, software updates, initial model downloads, backups and explicitly enabled optional integrations.
 
 # 3. System Architecture
 
@@ -115,7 +123,7 @@ The application should consist of four independent components.
 
 ### A. Chronicle frontend
 
-A lightweight local web application providing:
+A mobile-first, responsive web application (PWA) providing:
 
 - Markdown diary editor.
 - Navigation and calendar.
@@ -125,22 +133,27 @@ A lightweight local web application providing:
 - Search interface.
 - Photograph browsing.
 
+The frontend is a standard static build, hosted on Netlify (or any other static host, or served directly by the Chronicle backend). It must be installable as a PWA on iOS Safari and desktop browsers. It must not depend on hosting-provider-specific functionality.
+
 ### B. Chronicle backend
 
-A local Python service responsible for:
+A Python (FastAPI) service, hosted on the user's own Oracle Cloud Always Free VM, responsible for:
 
-- Reading and writing Markdown files.
+- Reading and writing Markdown files — the authoritative archive.
 - Creating and managing notes.
 - Parsing Markdown and YAML frontmatter.
 - Resolving internal links.
 - Maintaining a note index.
 - Detecting file changes.
 - Managing attachments.
-- Communicating with Khoj.
+- Authenticating clients and communicating with Khoj.
+- Serving the archive to multiple devices over HTTPS.
+
+The backend binds to localhost and is exposed to the internet only through a reverse proxy with TLS (§3.3).
 
 ### C. Khoj retrieval service
 
-A locally hosted AI search system responsible for:
+A self-hosted AI search system, running on the same VM (Docker), responsible for:
 
 - Document indexing.
 - Embedding generation.
@@ -150,7 +163,7 @@ A locally hosted AI search system responsible for:
 - Multi-step research.
 - Natural-language question answering.
 
-Khoj must be self-hosted. Its optional external search and commercial AI integrations must remain disabled by default.
+Khoj must be self-hosted. Its optional external search and commercial AI integrations must remain disabled by default. Khoj is optional at runtime: the diary must remain fully functional without it (§8.4).
 
 Khoj's official self-hosting implementation uses PostgreSQL with pgvector in its Docker Compose configuration. This database is managed separately from Chronicle's own metadata database.
 
@@ -158,7 +171,7 @@ Reference: https://github.com/khoj-ai/khoj/blob/master/docker-compose.yml
 
 ### D. Local model runtime
 
-Ollama or another free, locally hosted model runtime.
+Ollama or another free, locally hosted model runtime, on the same VM.
 
 Responsibilities:
 
@@ -167,6 +180,8 @@ Responsibilities:
 - Providing an API to Chronicle and/or Khoj.
 - Preventing personal data from being sent to external inference providers.
 
+The model runtime is optional at runtime and subject to the VM's resource constraints (§3.3). Model selection must be configurable, and the system must remain usable with no LLM running.
+
 ## 3.2 Architectural independence
 
 Chronicle must not be tightly coupled to Khoj.
@@ -174,6 +189,43 @@ Chronicle must not be tightly coupled to Khoj.
 The backend should communicate with retrieval engines through a dedicated adapter/interface.
 
 This allows Khoj to be replaced with another semantic retrieval engine in the future without changing the diary application or Markdown storage format.
+
+The frontend must likewise remain independent of the hosting provider and of the backend implementation. It communicates with the backend exclusively through the documented HTTPS REST API, with a configurable API base URL, so the backend can move between localhost (development) and the Oracle VM (production) without frontend redesign.
+
+## 3.3 Deployment topology
+
+Target topology (not provisioned during Phase 1 — see §10):
+
+```text
+Phone / laptop — browser or installed PWA
+        │  HTTPS
+        ▼
+Netlify — static frontend (React build)
+        │  HTTPS — REST API only
+        ▼
+Oracle Cloud Always Free VM (Ampere A1: 2 OCPU, 12 GB RAM)
+ ├── Reverse proxy (Caddy or Nginx, TLS via Let's Encrypt)   ← only 80/443 public
+ ├── Chronicle API (FastAPI)
+ │    ├── Markdown archive on disk (authoritative)
+ │    └── SQLite (metadata and application state)
+ ├── Khoj (Docker) + PostgreSQL + pgvector
+ └── Ollama (optional, resource permitting)
+```
+
+Constraints and requirements:
+
+- **Constrained environment:** 2 OCPU and 12 GB RAM are shared by every component. The complete stack must be benchmarked on the VM before committing to resource-intensive services (notably Ollama and embedding models). If resources are insufficient, the LLM layer is reduced or omitted — the diary and plain-text search must still work.
+- **No guaranteed uptime:** Oracle applies capacity limitations and may reclaim idle Always Free instances. The system must treat the VM as best-effort: the archive must be exportable and backed up off the VM (§8.5), and all indexes must be rebuildable from the Markdown files (§8.3).
+- **Port policy:** Only the reverse proxy's ports (80/443) are exposed. Chronicle API, SQLite, PostgreSQL, Khoj and Ollama bind to localhost or private Docker networks and are never published to the public internet.
+- **Development:** Day-to-day development runs entirely on localhost (backend + Vite dev server), which remains the primary inner loop. The topology above is the production target introduced in Phase 2.
+
+## 3.4 Data ownership and access
+
+- The server holds the single authoritative copy of the archive, accessible from multiple devices (phone and laptop) concurrently.
+- Authentication is required for all API access in production. Credential management must not rely on subscription-based auth services (§2.1).
+- Markdown files remain portable: no proprietary database lock-in. Export must produce a standalone, Obsidian-readable copy of the archive at any time.
+- Backups are automated, encrypted, and stored outside the VM (§8.5).
+- Frontend and backend communicate only over HTTPS with the API described in §3.2; no direct database or file access from clients.
 
 # 4. Markdown Storage and Organisation
 
@@ -330,8 +382,9 @@ Requirements:
 
 - Minimal, clean interface.
 - Dark and light themes.
-- Responsive layout.
-- Keyboard shortcuts.
+- Mobile-first responsive layout: designed for phones first, adapting up to desktop.
+- Installable as a PWA (§5.6).
+- Keyboard shortcuts on desktop.
 - Autosaving.
 - Fast navigation.
 - Minimal interaction required to create a note.
@@ -349,6 +402,8 @@ Five primary sections:
 | Explore | Browse people, ideas, projects and activities |
 | Search | Natural-language AI retrieval |
 | Archive | Historical memories and attachments |
+
+On small screens, primary navigation must remain reachable with a thumb (bottom navigation), with quick capture available as a single prominent action.
 
 ## 5.3 Daily journal
 
@@ -375,6 +430,8 @@ Default behaviour: append the entry to today's note, with a timestamp.
 
 The user may optionally choose a different destination.
 
+On mobile, quick capture must be reachable in a single tap from anywhere in the application.
+
 ## 5.5 Browsing
 
 The Explore section should support browsing:
@@ -387,6 +444,16 @@ The Explore section should support browsing:
 - Events.
 
 Each category should display its corresponding notes, relevant links and backlinks.
+
+## 5.6 Mobile and offline experience
+
+The frontend is a PWA:
+
+- Installable on iOS Safari (Add to Home Screen) and desktop/Android browsers, with an app manifest, icons and a service worker.
+- The service worker caches the application shell; API traffic is never cached.
+- When the server is unreachable, the app must show a clear offline state rather than failing silently, and quick captures made offline are queued locally (e.g. service worker / IndexedDB) and synchronised when connectivity returns.
+- Conflict handling: quick captures are append-only and therefore conflict-free; concurrent edits to the same note must be detected (for example via `updated` timestamps or ETags) and surfaced to the user rather than silently overwritten.
+- Timezone handling: the "current day" for daily notes and quick capture is determined by the client device's local date, not the server clock.
 
 # 6. AI and Semantic Retrieval
 
@@ -520,7 +587,7 @@ Photograph integration must be considered during the initial application design,
 
 The first release should support:
 
-- Importing photographs from the local filesystem.
+- Importing photographs from the user's devices (uploaded to the server's attachment store).
 - Attaching photographs to daily notes.
 - Embedding photographs using relative Markdown links.
 - Displaying image previews.
@@ -566,7 +633,7 @@ Possible technologies include:
 - SigLIP-based image embeddings.
 - Local image captioning or vision-language models.
 
-All model downloads and inference must be free and local. Model licences must be reviewed before adoption.
+All model downloads and inference must be free and self-hosted. Model licences must be reviewed before adoption.
 
 ## 7.3 Date-based image retrieval
 
@@ -630,8 +697,8 @@ Chronicle must not depend on Google Photos remaining available as a service.
 
 The user should be able to choose between:
 
-- Copying imported photographs into Chronicle's attachment directory.
-- Referencing photographs in an existing local folder.
+- Copying imported photographs into Chronicle's attachment directory on the server.
+- Referencing photographs in an existing folder on the server.
 
 The application must warn users that moving or deleting externally referenced photographs can break links.
 
@@ -680,20 +747,31 @@ Original Markdown files must not be dependent on the continued operation of any 
 
 If Khoj or Ollama stops working, the journal must remain fully functional.
 
+## 8.5 Backups and durability
+
+The server's archive is the single authoritative copy and must be protected accordingly:
+
+- Backups run automatically on a schedule (e.g. daily), are encrypted (e.g. age/GPG), and are stored outside the VM — for example on the user's own machines or a free-tier object store.
+- A backup must be restorable to a fresh instance with no data loss beyond the last backup window.
+- Full Markdown export must be available at any time from the application.
+- Because the Always Free VM is best-effort (§3.3), the backup and export paths are not optional features.
+
 # 9. Privacy and Security
 
 Requirements:
 
-- Localhost-only access by default.
-- No automatic public internet exposure.
+- Authenticated access only in production; no unauthenticated API exposure. Localhost-only remains the default during development.
+- TLS for all traffic: clients to Netlify, and frontend to backend.
+- Only the reverse proxy's ports (80/443) exposed; database and model-inference services (SQLite, PostgreSQL, Khoj, Ollama) never exposed publicly.
 - No external AI processing.
 - No telemetry.
-- No automatic uploading of diary entries.
+- No automatic uploading of diary entries anywhere other than the user's own server.
 - No unnecessary logging of personal content.
 - Explicit user permission for external integrations.
 - Secure handling of Google OAuth tokens.
 - Clear controls for importing and deleting photographs.
-- Backup recommendations.
+- Encrypted backups (§8.5).
+- No subscription-based authentication services (§2.1).
 
 Optional cloud integrations must be disabled by default.
 
@@ -719,25 +797,30 @@ Implement:
 - Note creation and renaming.
 - Local attachment support.
 - Portable archive structure.
+- Mobile-first responsive UI with installable PWA foundation (manifest, icons, service worker registration).
+- Clean API boundary: frontend communicates only via the REST API with a configurable base URL, keeping it independent of hosting and backend location.
 
-Deliverable: A fully functional diary application with no AI dependency.
+Deliverable: A fully functional diary application with no AI dependency, developed and running locally, structured so the backend can later move to the cloud without frontend redesign.
 
-## Phase 2: Khoj integration
+## Phase 2: Cloud deployment, secure access and Khoj integration
 
 Priority: P0
 
 Implement:
 
-- Self-hosted Khoj deployment.
-- Local embedding models.
-- Local LLM integration through Ollama.
-- Markdown archive synchronisation.
-- Incremental indexing.
+- Oracle Cloud Always Free VM provisioning (Ampere A1, 2 OCPU / 12 GB target).
+- Reverse proxy with TLS (Let's Encrypt) and firewall configuration — only 80/443 public.
+- Authentication for the Chronicle API.
+- Netlify frontend deployment (SPA) with the backend URL configured.
+- Self-hosted Khoj deployment with local embedding models.
+- Local LLM integration through Ollama, subject to VM resource benchmarking; degrade gracefully when unavailable.
+- Markdown archive synchronisation and incremental indexing.
 - Natural-language search.
 - Search result references.
 - Source note navigation.
+- Automated encrypted off-VM backups and archive export.
 
-Deliverable: An operational AI-powered personal archive.
+Deliverable: A securely deployed, multi-device, AI-powered personal archive on zero-cost infrastructure.
 
 ## Phase 3: Retrieval evaluation
 
@@ -755,7 +838,7 @@ Implement:
 
 Deliverable: A tested retrieval system with known strengths and limitations.
 
-## Phase 4: Archive exploration
+## Phase 4: Archive exploration and mobile experience
 
 Priority: P1
 
@@ -769,8 +852,10 @@ Implement:
 - Related note discovery.
 - Timeline views.
 - Basic personal statistics.
+- Offline capture and synchronisation (§5.6), including conflict handling.
+- PWA polish: install prompts, offline shell, home-screen experience.
 
-Deliverable: An interactive personal knowledge archive.
+Deliverable: An interactive personal knowledge archive with a dependable mobile experience.
 
 ## Phase 5: Photo integration
 
@@ -805,7 +890,7 @@ Potential future functionality:
 - Match tracking.
 - Automatic yearly summaries.
 
-All integrations must preserve the zero-cost and local-first requirements wherever technically possible.
+All integrations must preserve the zero-cost and self-hosted requirements wherever technically possible.
 
 # 11. Acceptance Criteria
 
@@ -822,6 +907,17 @@ The project should not be considered complete until the following tests pass.
 - [ ] Renaming notes does not unnecessarily break links.
 - [ ] Quick capture works from the main interface.
 - [ ] Retrospective memories can be recorded without known dates.
+
+### Hosting, access and mobile
+
+- [ ] The frontend is served over HTTPS and installable as a PWA on iOS and desktop.
+- [ ] The archive is reachable from both phone and laptop over HTTPS with authentication.
+- [ ] Database and model-inference ports are not publicly accessible.
+- [ ] The frontend works unchanged against a different backend origin (configurable API base URL).
+- [ ] The full archive can be exported as plain Markdown at any time.
+- [ ] Encrypted backups are produced automatically and restorable to a fresh instance.
+- [ ] Quick capture works offline and synchronises when connectivity returns.
+- [ ] The system remains usable when no LLM is running.
 
 ### Retrieval
 
@@ -848,11 +944,11 @@ The project should not be considered complete until the following tests pass.
 
 - [ ] No paid API keys are required.
 - [ ] No subscription is required.
-- [ ] No cloud database is required.
+- [ ] No paid cloud database is required (self-hosted SQLite/PostgreSQL only).
 - [ ] No external LLM inference is required.
 - [ ] No data is transmitted to an external AI provider during ordinary operation.
 - [ ] All mandatory dependencies have documented free licences.
-- [ ] The application works offline after installation and model downloads.
+- [ ] Offline capture works without connectivity; the archive itself requires the user's own server, and no third party's.
 
 # 12. Explicit Non-Goals for the Initial Release
 
@@ -862,11 +958,12 @@ The first release should NOT attempt to:
 - Build a bespoke vector database.
 - Create a sophisticated event extraction pipeline.
 - Automatically ingest all phone data.
-- Synchronise across multiple devices.
+- Provide multi-user or shared access (Chronicle is a single-user system).
 - Replace Google Photos.
 - Implement complex financial analytics.
 - Build an elaborate productivity or task-management system.
 - Require users to categorise every diary entry manually.
+- Promise guaranteed 24/7 uptime — the free-tier backend is best-effort (§3.3), which backups and export mitigate.
 
 These may be considered later, but must not delay the initial diary and retrieval system.
 
