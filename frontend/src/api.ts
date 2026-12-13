@@ -14,7 +14,7 @@ export const API_BASE = (
 ).replace(/\/+$/, "");
 
 /** Error classifications the UI can react to (e.g. the Phase 2 sign-in gate). */
-export type ApiErrorKind = "network" | "auth" | "protocol" | "http";
+export type ApiErrorKind = "network" | "auth" | "http" | "protocol";
 
 export class ApiError extends Error {
   readonly kind: ApiErrorKind;
