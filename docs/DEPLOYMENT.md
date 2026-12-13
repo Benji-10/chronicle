@@ -79,7 +79,8 @@ the box.
 
 `netlify.toml` at the repo root already defines the build:
 
-- command: `cd frontend && npm run build`
+- command: `cd frontend && npm ci && npm run build` (the `npm ci` is required
+  because package.json lives in `frontend/`, so Netlify does not auto-install)
 - publish: `frontend/dist`
 - SPA fallback redirect to `index.html`
 

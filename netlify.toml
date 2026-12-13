@@ -3,7 +3,9 @@
 # reached via VITE_API_BASE_URL (see docs/DEPLOYMENT.md).
 
 [build]
-  command = "cd frontend && npm run build"
+  # npm ci is required: Netlify only auto-installs deps when package.json is
+  # at the repo root; ours is in frontend/ (exit 127 "tsc: not found" without it).
+  command = "cd frontend && npm ci && npm run build"
   publish = "frontend/dist"
 
 [build.environment]
