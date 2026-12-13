@@ -1,0 +1,8 @@
+[Unit]
+Description=Chronicle encrypted archive backup
+
+[Service]
+Type=oneshot
+User=chronicle
+Group=chronicle
+ExecStart=/usr/local/sbin/chronicle-backup.sh

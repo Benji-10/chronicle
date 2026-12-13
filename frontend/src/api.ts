@@ -13,22 +13,55 @@ export const API_BASE = (
   (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? ""
 ).replace(/\/+$/, "");
 
+/** Error classifications the UI can react to (e.g. the Phase 2 sign-in gate). */
+export type ApiErrorKind = "network" | "auth" | "http" | "protocol";
+
+export class ApiError extends Error {
+  readonly kind: ApiErrorKind;
+  readonly status?: number;
+
+  constructor(message: string, kind: ApiErrorKind, status?: number) {
+    super(message);
+    this.name = "ApiError";
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
+const UNREACHABLE =
+  "Cannot reach the Chronicle API. It may not be running, or VITE_API_BASE_URL is not set for this deployment.";
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   // Credentials are included so the API can require authentication once it is
   // deployed (Phase 2); same-origin requests are unaffected.
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    credentials: "include",
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      credentials: "include",
+    });
+  } catch {
+    // fetch() itself failed: DNS, connection refused, blocked preflight…
+    throw new ApiError(UNREACHABLE, "network");
+  }
+  if (response.status === 401) {
+    throw new ApiError("Not signed in.", "auth", 401);
+  }
   if (!response.ok) {
-    let detail = response.statusText;
+    let detail = `HTTP ${response.status}`;
     const body = (await response.json().catch(() => null)) as {
       detail?: unknown;
     } | null;
     if (body && typeof body.detail === "string") {
       detail = body.detail;
     }
-    throw new Error(detail);
+    throw new ApiError(detail, "http", response.status);
+  }
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    // Typical case: an SPA fallback served index.html for an /api path
+    // because no backend lives at this origin.
+    throw new ApiError(UNREACHABLE, "protocol");
   }
   return (await response.json()) as T;
 }
@@ -45,6 +78,20 @@ export const api = {
   health: () =>
     request<{ status: string; app: string; version: string }>(
       "/api/health"
+    ),
+  authSession: () =>
+    request<{ auth_required: boolean; authenticated: boolean }>(
+      "/api/auth/session"
+    ),
+  authLogin: (password: string) =>
+    request<{ authenticated: boolean; expires_at?: string }>(
+      "/api/auth/login",
+      jsonInit("POST", { password })
+    ),
+  authLogout: () =>
+    request<{ authenticated: boolean }>(
+      "/api/auth/logout",
+      jsonInit("POST", {})
     ),
   notes: () => request<NoteInfo[]>("/api/notes"),
   tree: () => request<TreeNode>("/api/notes/tree"),

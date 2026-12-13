@@ -1,0 +1,24 @@
+[Unit]
+Description=Chronicle API (FastAPI over the Markdown archive)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=chronicle
+Group=chronicle
+WorkingDirectory=/opt/chronicle
+EnvironmentFile=/etc/chronicle/chronicle.env
+ExecStart=/opt/chronicle/backend/.venv/bin/uvicorn chronicle.main:app --app-dir /opt/chronicle/backend --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=3
+
+# Hardening: the archive tree is the only thing the service may write.
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/chronicle
+
+[Install]
+WantedBy=multi-user.target

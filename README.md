@@ -108,7 +108,7 @@ python -m pytest
 
 ## Status
 
-Phase 1 scaffold in progress on `feature/phase-1-core-diary` (PR #7) — see #1. Architecture revised to the cloud-hosted PWA direction in spec v1.1; the cloud backend is provisioned in Phase 2 (#2).
+Phase 1 (core diary) is merged and deployed: the PWA builds on Netlify from `main` (the lockfile fix landed in #8). Phase 2 is underway — API authentication (scrypt + signed session cookies), the frontend sign-in gate and offline states, and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in. Khoj/Ollama follow once the VM exists and can be benchmarked (#2).
 
 ## Licence
 

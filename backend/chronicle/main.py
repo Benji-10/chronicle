@@ -10,20 +10,27 @@ Deployment (Phase 2, spec v1.1 §3.3): run behind a reverse proxy with TLS,
 with the deployed frontend's origin allow-listed via CHRONICLE_CORS_ORIGINS.
 The frontend reaches this API exclusively over HTTPS with a configurable
 base URL (frontend VITE_API_BASE_URL).
+
+Authentication (spec §8: authenticated access in production) is enabled by
+setting CHRONICLE_PASSWORD_HASH (or CHRONICLE_PASSWORD for local testing)
+plus CHRONICLE_SESSION_SECRET; see chronicle/auth.py. With no password
+configured the API stays open — the localhost-development default.
 """
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import archive
+from . import archive, auth
+from .auth import AuthMiddleware
 from .config import DEFAULT_FOLDERS, archive_root, cors_origins, load_settings
 
 FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
@@ -31,14 +38,27 @@ FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if auth.auth_enabled() and not auth.session_secret():
+        raise RuntimeError(
+            "CHRONICLE_SESSION_SECRET is required when authentication is "
+            "enabled (openssl rand -hex 32)"
+        )
     archive.init_archive(archive_root())
+    logging.getLogger("chronicle").info(
+        "authentication %s", "enabled" if auth.auth_enabled() else "disabled"
+    )
     yield
 
 
 app = FastAPI(title="Chronicle", version="0.1.0", lifespan=lifespan)
 
-# Explicit origin allow-list (never "*") because the API uses credentials;
-# see config.cors_origins. Authentication itself arrives in Phase 2.
+# Auth first, CORS second: in Starlette the middleware added LAST is the
+# outermost layer, so CORSMiddleware must come second — preflight OPTIONS
+# requests are then answered by CORSMiddleware directly and never reach
+# auth, and 401 responses still carry the CORS headers the browser needs.
+# Origins are an explicit allow-list (never "*") because the API uses
+# credentials; see config.cors_origins (spec v1.1 §3.2, §8).
+app.add_middleware(AuthMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins(),
@@ -54,12 +74,60 @@ def _root() -> Path:
 
 @app.get("/api/health")
 def health() -> dict:
+    # Public (used by the keep-alive probe); deliberately minimal — the
+    # archive location is only reported to authenticated callers via
+    # /api/config.
+    return {"status": "ok", "app": "Chronicle", "version": "0.1.0"}
+
+
+# --- Authentication (spec §8: authenticated access in production) --------
+
+
+class LoginBody(BaseModel):
+    password: str
+
+
+@app.post("/api/auth/login")
+def login(body: LoginBody, request: Request, response: Response) -> dict:
+    if not auth.auth_enabled():
+        return {"auth_required": False, "authenticated": True}
+    client_ip = request.client.host if request.client else "unknown"
+    if not auth.LOGIN_THROTTLE.allowed(client_ip):
+        raise HTTPException(
+            status_code=429,
+            detail="too many failed attempts; wait a few minutes",
+            headers={"Retry-After": "900"},
+        )
+    if not auth.verify_password(body.password):
+        auth.LOGIN_THROTTLE.register_failure(client_ip)
+        raise HTTPException(status_code=401, detail="incorrect password")
+    token = auth.issue_token(auth.session_secret(), auth.session_days())
+    response.set_cookie(
+        auth.SESSION_COOKIE, token, **auth.session_cookie_kwargs()
+    )
+    expires_at = datetime.now(timezone.utc) + timedelta(days=auth.session_days())
     return {
-        "status": "ok",
-        "app": "Chronicle",
-        "version": "0.1.0",
-        "archive_root": str(_root()),
+        "auth_required": True,
+        "authenticated": True,
+        "expires_at": expires_at.isoformat(),
     }
+
+
+@app.get("/api/auth/session")
+def auth_session(request: Request) -> dict:
+    """Session probe used by the frontend on load (drives the sign-in gate)."""
+    if not auth.auth_enabled():
+        return {"auth_required": False, "authenticated": True}
+    token = request.cookies.get(auth.SESSION_COOKIE, "")
+    secret = auth.session_secret()
+    authenticated = bool(secret) and auth.verify_token(token, secret)
+    return {"auth_required": True, "authenticated": authenticated}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(response: Response) -> dict:
+    response.delete_cookie(auth.SESSION_COOKIE, path="/api")
+    return {"authenticated": False}
 
 
 @app.get("/api/config")
