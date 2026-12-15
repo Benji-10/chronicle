@@ -202,3 +202,4 @@ def test_cors_configurable_via_environment(
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
+
