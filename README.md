@@ -102,6 +102,48 @@ The note toolbar's **Attach** button uploads a file into
 Obsidian-compatible link (`![[…]]` for images, `[[…]]` otherwise). Markdown
 files are rejected as attachments — they belong in the archive as notes.
 
+### Photographs (Phase 5, spec §7)
+
+Every image in `Attachments/` enters a media index (SQLite under
+`System/Index/media.db`, always rebuildable from the files): capture time,
+camera and GPS from EXIF, image dimensions, content hash and a perceptual
+hash. On top of that index:
+
+- **Photos page** — a gallery grouped by capture month, with a detail view
+  (EXIF, linked notes, visually similar photographs) and a day filter.
+- **Journal** — a "photographs from this day" strip under the daily entry,
+  with an adjustable day range because photo clocks can be inaccurate or in
+  another timezone (spec §7.3).
+- **Search** — photographs matching the query by filename, caption or camera
+  appear alongside note results.
+- **Similar photos** — perceptual-hash (dHash) similarity finds re-saved
+  copies and near-duplicates out of the box. With an embedding model
+  configured (`CHRONICLE_IMAGE_EMBEDDING_MODEL` +
+  `CHRONICLE_IMAGE_EMBEDDING_PRETRAINED`, using optional open_clip/torch),
+  photographs are embedded for semantic image search ("photos of ramen")
+  and image-to-image similarity; without a model the app reports honestly
+  that search is text-only (spec §6.4).
+- **Google Takeout import** (spec §7.4) — upload a Takeout `.zip` from the
+  browser (streamed, capped by `CHRONICLE_IMPORT_MAX_BYTES`, default 2 GB)
+  or import a folder/zip already on the server by absolute path. Photos are
+  copied into `Attachments/Photos/<capture-year>/` with their Takeout
+  timestamps and location, or **referenced in place** (spec §7.5) — external
+  references are served read-only and clearly warned about. Identical files
+  are de-duplicated by content hash; Google's truncated-metadata JSON
+  filenames are handled.
+
+The Google Photos Picker API is deliberately not wired up: it requires Google
+Cloud OAuth credentials and Google account authentication, while Takeout is
+the preferred bulk route and Chronicle must not depend on Google Photos
+remaining available (spec §7.4). Semantic search over photo *content* also
+feeds the planned AI conversations once the retrieval stack lands in
+Phase 2 (#2).
+
+```bash
+# end-to-end check against a throwaway archive
+scripts/smoke_phase5.sh python3
+```
+
 ### Pointing the frontend at a different backend
 
 The frontend talks to the backend exclusively through the REST API. Its origin
@@ -125,7 +167,7 @@ python -m pytest
 
 ## Status
 
-Phase 1 (core diary, #7) and the Phase 2 API work (#9) are merged: the PWA builds on Netlify from `main`, API authentication (scrypt + signed session cookies), the frontend sign-in gate and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in; Khoj/Ollama follow once the VM exists and can be benchmarked (#2). Phase 4 (#4) adds Explore's category/timeline/statistics views, offline capture with synchronisation and conflict handling, the note rename UI, attachment upload and install prompts.
+Phase 1 (core diary, #7) and the Phase 2 API work (#9) are merged: the PWA builds on Netlify from `main`, API authentication (scrypt + signed session cookies), the frontend sign-in gate and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in; Khoj/Ollama follow once the VM exists and can be benchmarked (#2). Phase 4 (#4) adds Explore's category/timeline/statistics views, offline capture with synchronisation and conflict handling, the note rename UI, attachment upload and install prompts. Phase 5 (#5) adds the photograph media index: EXIF extraction, the Photos gallery with detail/similar views, date-based retrieval in the journal, text and (optionally, with an embedding model) semantic image search, and Google Takeout import.
 
 ## Licence
 

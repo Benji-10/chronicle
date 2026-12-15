@@ -7,6 +7,7 @@ import ArchivePage from "./pages/ArchivePage";
 import Explore from "./pages/Explore";
 import Journal from "./pages/Journal";
 import NotePage from "./pages/NotePage";
+import Photos from "./pages/Photos";
 import Search from "./pages/Search";
 import { api, ApiError } from "./api";
 import {
@@ -190,6 +191,7 @@ export default function App() {
           Journal
         </NavLink>
         <NavLink to="/explore">Explore</NavLink>
+        <NavLink to="/photos">Photos</NavLink>
         <NavLink to="/search">Search</NavLink>
         <NavLink to="/archive">Archive</NavLink>
         <button
@@ -246,6 +248,7 @@ export default function App() {
               }
             />
             <Route path="/search" element={<Search />} />
+            <Route path="/photos" element={<Photos />} />
             <Route
               path="/archive"
               element={<ArchivePage notes={notes} onNotesChanged={refreshNotes} />}
@@ -264,6 +267,7 @@ export default function App() {
           Journal
         </NavLink>
         <NavLink to="/explore">Explore</NavLink>
+        <NavLink to="/photos">Photos</NavLink>
         <button
           type="button"
           className="fab"

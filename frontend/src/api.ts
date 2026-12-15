@@ -2,10 +2,15 @@ import type {
   ArchiveStats,
   Backlink,
   BrokenLink,
+  MediaPhoto,
+  MediaPhotoDetail,
+  MediaStatus,
   NoteDetail,
   NoteInfo,
+  PhotoSearchResult,
   RelatedResult,
   SearchHit,
+  TakeoutImportResult,
   TreeNode,
 } from "./types";
 
@@ -191,4 +196,69 @@ export const api = {
   /** Authenticated URL for serving a stored attachment (img src etc.). */
   attachmentUrl: (path: string) =>
     `${API_BASE}/api/attachment?path=${encodeURIComponent(path)}`,
+  /**
+   * The photo API returns URL fragments like "/api/attachment?path=…";
+   * the deployed frontend may live on another origin, so prefix API_BASE.
+   */
+  mediaUrl: (url: string) => `${API_BASE}${url}`,
+  /** Photograph listing (spec §7.3): date-based retrieval with a range. */
+  photos: (params?: { date?: string; range?: number; limit?: number }) => {
+    const search = new URLSearchParams();
+    if (params?.date) search.set("date_iso", params.date);
+    if (params?.range !== undefined) search.set("range", String(params.range));
+    if (params?.limit !== undefined) search.set("limit", String(params.limit));
+    const suffix = search.size ? `?${search.toString()}` : "";
+    return request<{ photos: MediaPhoto[]; total: number }>(`/api/photos${suffix}`);
+  },
+  photo: (path: string) =>
+    request<MediaPhotoDetail>(`/api/photo?path=${encodeURIComponent(path)}`),
+  photoStatus: () => request<MediaStatus>("/api/photos/status"),
+  similarPhotos: (path: string, limit = 12) =>
+    request<MediaPhoto[]>(
+      `/api/photos/similar?path=${encodeURIComponent(path)}&limit=${limit}`,
+    ),
+  photoSearch: (query: string) =>
+    request<PhotoSearchResult>(
+      `/api/photos/search?q=${encodeURIComponent(query)}`,
+    ),
+  rebuildPhotos: () =>
+    request<{ added: number; updated: number; removed: number }>(
+      "/api/photos/rebuild",
+      jsonInit("POST", {}),
+    ),
+  /** Import a Takeout export already on the server (folder or zip path). */
+  importTakeout: (sourcePath: string, copyFiles: boolean) =>
+    request<TakeoutImportResult>("/api/photos/import/takeout", {
+      ...jsonInit("POST", { source_path: sourcePath, copy_files: copyFiles }),
+    }),
+  /** Upload and import a Takeout .zip from the browser (streamed server-side). */
+  importTakeoutUpload: async (file: File): Promise<TakeoutImportResult> => {
+    const body = new FormData();
+    body.append("file", file);
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE}/api/photos/import/takeout-upload`, {
+        method: "POST",
+        body,
+        credentials: "include",
+      });
+    } catch {
+      throw new ApiError(UNREACHABLE, "network");
+    }
+    const parsed = (await response.json().catch(() => null)) as
+      | TakeoutImportResult
+      | { detail?: unknown }
+      | null;
+    if (!response.ok) {
+      const detail =
+        parsed && typeof (parsed as { detail?: unknown }).detail === "string"
+          ? ((parsed as { detail: string }).detail)
+          : `HTTP ${response.status}`;
+      throw new ApiError(detail, "http", response.status);
+    }
+    if (!parsed || typeof (parsed as TakeoutImportResult).imported !== "number") {
+      throw new ApiError(UNREACHABLE, "protocol");
+    }
+    return parsed as TakeoutImportResult;
+  },
 };

@@ -69,3 +69,53 @@ export interface ArchiveStats {
   top_linked: { target: string; path: string; title: string; count: number }[];
   mentions: Record<string, number>;
 }
+
+export interface MediaPhoto {
+  path: string;
+  external: boolean;
+  filename: string;
+  size: number;
+  takenAt: string | null;
+  takenDate: string | null;
+  takenSource: string | null;
+  width: number | null;
+  height: number | null;
+  make: string | null;
+  model: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  caption: string | null;
+  sha256: string;
+  hasEmbedding: boolean;
+  url: string;
+  thumbUrl: string;
+  exif?: Record<string, string | number>;
+}
+
+export interface MediaPhotoDetail extends MediaPhoto {
+  notes: { path: string; title: string; embed: boolean }[];
+}
+
+export interface MediaStatus {
+  total: number;
+  external: number;
+  embedded: number;
+  earliest: string | null;
+  latest: string | null;
+  lastScan: string | null;
+  embedder: { available: boolean; model: string | null };
+}
+
+export interface PhotoSearchResult {
+  semantic: boolean;
+  results: MediaPhoto[];
+}
+
+export interface TakeoutImportResult {
+  imported: number;
+  skippedDuplicates: number;
+  missingMetadata: number;
+  external: boolean;
+  photos: MediaPhoto[];
+  warning: string | null;
+}

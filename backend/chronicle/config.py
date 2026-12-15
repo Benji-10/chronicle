@@ -60,6 +60,20 @@ def cors_origins() -> list[str]:
     return ["http://localhost:5173", "http://127.0.0.1:5173"]
 
 
+def import_max_bytes() -> int:
+    """Upload cap for bulk photo imports (Takeout zips).
+
+    $CHRONICLE_IMPORT_MAX_BYTES, default 2 GiB. Independent of the 50 MB
+    single-attachment cap: a historical Takeout can be a single multi-GB
+    zip, and the import streams to disk instead of memory.
+    """
+    raw = os.environ.get("CHRONICLE_IMPORT_MAX_BYTES")
+    try:
+        return max(0, int(raw)) if raw else 2 * 1024 * 1024 * 1024
+    except ValueError:
+        return 2 * 1024 * 1024 * 1024
+
+
 def settings_path(root: Path) -> Path:
     return root / "System" / "Settings" / "settings.json"
 
