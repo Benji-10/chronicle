@@ -1,4 +1,13 @@
-import type { Backlink, NoteDetail, NoteInfo, SearchHit, TreeNode } from "./types";
+import type {
+  ArchiveStats,
+  Backlink,
+  BrokenLink,
+  NoteDetail,
+  NoteInfo,
+  RelatedResult,
+  SearchHit,
+  TreeNode,
+} from "./types";
 
 /**
  * Base URL of the Chronicle backend (spec v1.1 §3.2). Empty string means
@@ -99,11 +108,14 @@ export const api = {
     request<NoteDetail>(`/api/note?path=${encodeURIComponent(path)}`),
   daily: (dateIso: string) =>
     request<NoteDetail>(`/api/daily?date=${encodeURIComponent(dateIso)}`),
-  saveNote: (path: string, content: string) =>
-    request<{ path: string; updated: string }>(
-      "/api/note",
-      jsonInit("PUT", { path, content }),
-    ),
+  saveNote: (path: string, content: string, expectedUpdated?: string) =>
+    request<{ path: string; updated: string }>("/api/note", {
+      ...jsonInit("PUT", {
+        path,
+        content,
+        expected_updated: expectedUpdated ?? null,
+      }),
+    }),
   createNote: (path: string, content = "", meta?: Record<string, unknown>) =>
     request<{ path: string; id: string }>(
       "/api/notes",
@@ -114,13 +126,69 @@ export const api = {
       "/api/notes/rename",
       jsonInit("POST", { old_path: oldPath, new_path: newPath }),
     ),
-  quickCapture: (text: string, destination?: string) =>
-    request<{ path: string }>(
-      "/api/quick-capture",
-      jsonInit("POST", { text, destination: destination ?? null }),
-    ),
+  quickCapture: (
+    text: string,
+    destination?: string,
+    clientDate?: string,
+    clientTime?: string,
+  ) =>
+    request<{ path: string }>("/api/quick-capture", {
+      ...jsonInit("POST", {
+        text,
+        destination: destination ?? null,
+        client_date: clientDate ?? null,
+        client_time: clientTime ?? null,
+      }),
+    }),
   backlinks: (path: string) =>
     request<Backlink[]>(`/api/backlinks?path=${encodeURIComponent(path)}`),
+  brokenLinks: () => request<BrokenLink[]>("/api/broken-links"),
+  related: (path: string) =>
+    request<RelatedResult>(`/api/related?path=${encodeURIComponent(path)}`),
+  stats: () => request<ArchiveStats>("/api/stats"),
   search: (query: string) =>
     request<SearchHit[]>(`/api/search?q=${encodeURIComponent(query)}`),
+  /**
+   * Upload a binary attachment (multipart). Kept out of request() because
+   * request() is JSON-only. Returns the stored path and its kind, which the
+   * caller turns into an Obsidian-compatible embed link in the note.
+   */
+  uploadAttachment: async (
+    file: File,
+  ): Promise<{ path: string; kind: "image" | "document" | "other" }> => {
+    const body = new FormData();
+    body.append("file", file);
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE}/api/attachments`, {
+        method: "POST",
+        body,
+        credentials: "include",
+      });
+    } catch {
+      throw new ApiError(UNREACHABLE, "network");
+    }
+    if (response.status === 401) {
+      throw new ApiError("Not signed in.", "auth", 401);
+    }
+    const parsed = (await response.json().catch(() => null)) as {
+      path?: string;
+      kind?: string;
+      detail?: unknown;
+    } | null;
+    if (!response.ok) {
+      const detail =
+        parsed && typeof parsed.detail === "string"
+          ? parsed.detail
+          : `HTTP ${response.status}`;
+      throw new ApiError(detail, "http", response.status);
+    }
+    if (!parsed || typeof parsed.path !== "string" || !parsed.kind) {
+      throw new ApiError(UNREACHABLE, "protocol");
+    }
+    return parsed as { path: string; kind: "image" | "document" | "other" };
+  },
+  /** Authenticated URL for serving a stored attachment (img src etc.). */
+  attachmentUrl: (path: string) =>
+    `${API_BASE}/api/attachment?path=${encodeURIComponent(path)}`,
 };
