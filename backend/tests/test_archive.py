@@ -105,6 +105,152 @@ def test_quick_capture_appends_timestamped_entry(root: Path):
     assert "— Saw a fox in the garden" in text
 
 
+def test_quick_capture_uses_client_device_date_and_time(root: Path):
+    # Offline captures carry the client's local date/time (spec §5.6).
+    result = archive.quick_capture(
+        root, "Evening walk", client_date="2026-05-05", client_time="21:30"
+    )
+    assert result["path"] == "Daily/2026/05/2026-05-05.md"
+    text = (root / result["path"]).read_text(encoding="utf-8")
+    assert "21:30 — Evening walk" in text
+
+
+def test_quick_capture_falls_back_on_bad_client_values(root: Path):
+    result = archive.quick_capture(
+        root, "Fallback", client_date="not-a-date", client_time="99:99"
+    )
+    assert result["path"] == archive.daily_note_relpath(date.today())
+
+
+def test_quick_capture_bumps_updated_for_conflict_detection(root: Path):
+    # A capture made on another device must be visible to a concurrently
+    # open editor via the updated timestamp (spec §5.6).
+    rel = archive.quick_capture(root, "from the phone")["path"]
+    assert "updated:" in (root / rel).read_text(encoding="utf-8")
+
+
+def test_write_note_conflict_detection(root: Path):
+    rel = archive.ensure_daily_note(root, date(2026, 12, 12))
+    content = (root / rel).read_text(encoding="utf-8")
+    first = archive.write_note(root, rel, content + "\nDevice A writes.\n")
+    # Device B still holds the original (no updated) expectation.
+    with pytest.raises(archive.NoteConflict):
+        archive.write_note(root, rel, content + "\nDevice B writes.\n", expected_updated="")
+    # B reloads (picking up A's line) and retries with the current value.
+    reloaded = (root / rel).read_text(encoding="utf-8")
+    archive.write_note(
+        root, rel, reloaded + "\nDevice B writes too.\n", expected_updated=first["updated"]
+    )
+    text = (root / rel).read_text(encoding="utf-8")
+    assert "Device A writes." in text
+    assert "Device B writes too." in text
+
+
+def test_outgoing_links_resolved_deduplicated(root: Path):
+    archive.create_note(root, "People/Quynn.md", "# Quynn\n")
+    archive.create_note(root, "Ideas/Hybrid smartwatch.md", "# Hybrid smartwatch\n")
+    rel = archive.ensure_daily_note(root, date(2026, 12, 12))
+    daily = root / rel
+    daily.write_text(
+        daily.read_text(encoding="utf-8")
+        + "Walked with [[People/Quynn]] about [[Ideas/Hybrid smartwatch]]"
+        " and [[Quynn]] again.\n",
+        encoding="utf-8",
+    )
+    links = archive.outgoing_links(root, rel)
+    assert [link["path"] for link in links] == [
+        "People/Quynn.md",
+        "Ideas/Hybrid smartwatch.md",
+    ]
+
+
+def test_related_notes_share_destinations(root: Path):
+    archive.create_note(root, "People/Quynn.md", "# Quynn\n")
+    first = archive.ensure_daily_note(root, date(2026, 12, 12))
+    second = archive.ensure_daily_note(root, date(2026, 12, 13))
+    (root / second).write_text(
+        (root / second).read_text(encoding="utf-8") + "Coffee with [[People/Quynn]].\n",
+        encoding="utf-8",
+    )
+    related = archive.related_notes(root, first)
+    # The second day links to Quynn, the first day links to nothing → not related.
+    assert related == []
+    (root / first).write_text(
+        (root / first).read_text(encoding="utf-8") + "Badminton with [[People/Quynn]].\n",
+        encoding="utf-8",
+    )
+    related = archive.related_notes(root, first)
+    assert [item["path"] for item in related] == [second]
+    assert related[0]["shared"] == 1
+
+
+def test_stats_counts_streaks_and_mentions(root: Path):
+    archive.create_note(root, "People/Quynn.md", "# Quynn\n")
+    for day in (date(2026, 3, 1), date(2026, 3, 2), date(2026, 3, 3)):
+        rel = archive.ensure_daily_note(root, day)
+    (root / "Daily/2026/03/2026-03-03.md").write_text(
+        (root / "Daily/2026/03/2026-03-03.md").read_text(encoding="utf-8")
+        + "Lunch with [[People/Quynn]].\n",
+        encoding="utf-8",
+    )
+    result = archive.stats(root, today=date(2026, 3, 3))
+    assert result["notes"] >= 4  # three dailies + Quynn (+ inbox seeds)
+    assert result["daily_count"] == 3
+    assert result["first_day"] == "2026-03-01"
+    assert result["last_day"] == "2026-03-03"
+    assert result["current_streak"] == 3
+    assert result["longest_streak"] == 3
+    assert result["words"] > 0
+    assert result["mentions"]["People/Quynn.md"] == 1
+    assert result["top_linked"][0]["target"] == "People/Quynn"
+
+
+def test_stats_streak_allows_gap_today(root: Path):
+    for day in (date(2026, 3, 1), date(2026, 3, 2)):
+        archive.ensure_daily_note(root, day)
+    result = archive.stats(root, today=date(2026, 3, 3))
+    # No entry today yet: the streak counts up to yesterday.
+    assert result["current_streak"] == 2
+
+
+def test_save_and_open_attachment_roundtrip(root: Path):
+    result = archive.save_attachment(
+        root, "holiday photo !!.jpeg", b"jpeg-bytes", today=date(2026, 6, 1)
+    )
+    assert result["kind"] == "image"
+    assert result["path"] == "Attachments/Photos/2026/holiday-photo.jpeg"
+    path = archive.open_attachment(root, result["path"])
+    assert path.read_bytes() == b"jpeg-bytes"
+    # Name collisions get a numeric suffix, never an overwrite.
+    second = archive.save_attachment(
+        root, "holiday photo !!.jpeg", b"other", today=date(2026, 6, 1)
+    )
+    assert second["path"] != result["path"]
+
+
+def test_attachment_kind_routing(root: Path):
+    kinds = {
+        "scan.pdf": "document",
+        "notes.txt": "document",
+        "tune.mp3": "other",
+        "snap.png": "image",
+    }
+    for name, kind in kinds.items():
+        result = archive.save_attachment(root, name, b"data", today=date(2026, 6, 1))
+        assert result["kind"] == kind
+
+
+def test_attachments_refuse_markdown_and_escapes(root: Path):
+    with pytest.raises(ValueError):
+        archive.save_attachment(root, "plan.md", b"not an attachment")
+    with pytest.raises(ValueError):
+        archive.open_attachment(root, "Daily/2026/12/2026-12-12.md")
+    with pytest.raises(ValueError):
+        archive.open_attachment(root, "../../etc/passwd")
+    with pytest.raises(FileNotFoundError):
+        archive.open_attachment(root, "Attachments/Photos/2026/missing.png")
+
+
 def test_quick_capture_to_destination(root: Path):
     result = archive.quick_capture(
         root, "Idea about smartwatch", destination="Inbox/Quick Entries.md"

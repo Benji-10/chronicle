@@ -85,6 +85,23 @@ uvicorn chronicle.main:app --app-dir backend
 
 The backend serves the built frontend, so a single process runs the whole app.
 
+### Offline capture (spec §5.6)
+
+Quick captures made while the backend is unreachable (installed PWA without a
+connection) are queued locally with the device's date and time, shown in the
+offline banner, and replayed automatically when connectivity returns. Quick
+captures are append-only, so syncing is conflict-free; concurrent edits to the
+same note are detected via the `updated` timestamp and surfaced as a choice —
+never silently overwritten. The "current day" follows the client device's
+local date, not the server clock.
+
+### Attachments
+
+The note toolbar's **Attach** button uploads a file into
+`Attachments/<Photos|Documents|Other>/<year>/` and inserts an
+Obsidian-compatible link (`![[…]]` for images, `[[…]]` otherwise). Markdown
+files are rejected as attachments — they belong in the archive as notes.
+
 ### Pointing the frontend at a different backend
 
 The frontend talks to the backend exclusively through the REST API. Its origin
@@ -108,7 +125,7 @@ python -m pytest
 
 ## Status
 
-Phase 1 (core diary) is merged and deployed: the PWA builds on Netlify from `main` (the lockfile fix landed in #8). Phase 2 is underway — API authentication (scrypt + signed session cookies), the frontend sign-in gate and offline states, and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in. Khoj/Ollama follow once the VM exists and can be benchmarked (#2).
+Phase 1 (core diary, #7) and the Phase 2 API work (#9) are merged: the PWA builds on Netlify from `main`, API authentication (scrypt + signed session cookies), the frontend sign-in gate and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in; Khoj/Ollama follow once the VM exists and can be benchmarked (#2). Phase 4 (#4) adds Explore's category/timeline/statistics views, offline capture with synchronisation and conflict handling, the note rename UI, attachment upload and install prompts.
 
 ## Licence
 

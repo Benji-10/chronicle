@@ -19,12 +19,13 @@ configured the API stays open — the localhost-development default.
 from __future__ import annotations
 
 import logging
+import mimetypes
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -162,16 +163,23 @@ def get_note(path: str) -> dict:
 class SaveNoteBody(BaseModel):
     path: str
     content: str
+    expected_updated: Optional[str] = None
 
 
 @app.put("/api/note")
 def save_note(body: SaveNoteBody) -> dict:
     try:
-        return archive.write_note(_root(), body.path, body.content)
+        return archive.write_note(
+            _root(), body.path, body.content, body.expected_updated
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except archive.NoteConflict as exc:
+        # Surfaced, never silently overwritten (spec §5.6): the client shows
+        # both versions and the user decides.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 class CreateNoteBody(BaseModel):
@@ -220,12 +228,23 @@ def get_daily(date_iso: Optional[str] = None) -> dict:
 class QuickCaptureBody(BaseModel):
     text: str
     destination: Optional[str] = None
+    # Client-device date/time (spec §5.6): the current day follows the
+    # device, not the server; offline-queued captures keep their original
+    # timestamps. Optional and validated server-side.
+    client_date: Optional[str] = None
+    client_time: Optional[str] = None
 
 
 @app.post("/api/quick-capture")
 def quick_capture(body: QuickCaptureBody) -> dict:
     try:
-        return archive.quick_capture(_root(), body.text, body.destination)
+        return archive.quick_capture(
+            _root(),
+            body.text,
+            body.destination,
+            body.client_date,
+            body.client_time,
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -242,6 +261,53 @@ def get_backlinks(path: str) -> list[dict]:
 @app.get("/api/broken-links")
 def get_broken_links() -> list[dict]:
     return archive.broken_links(_root())
+
+
+@app.get("/api/related")
+def get_related(path: str) -> dict:
+    """Related-note discovery (spec §10 Phase 4): outgoing and co-linked notes."""
+    if not archive.safe_join(_root(), path).is_file():
+        raise HTTPException(status_code=404, detail=f"note not found: {path}")
+    return {
+        "outgoing": archive.outgoing_links(_root(), path),
+        "related": archive.related_notes(_root(), path),
+    }
+
+
+@app.get("/api/stats")
+def get_stats() -> dict:
+    """Archive-wide statistics for the Explore section (spec §10 Phase 4)."""
+    return archive.stats(_root())
+
+
+# --- Attachments (spec §4.1, §5.3) ----------------------------------------
+
+MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
+
+
+@app.post("/api/attachments")
+def upload_attachment(file: UploadFile = File(...)) -> dict:
+    data = file.file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="attachment is empty")
+    if len(data) > MAX_ATTACHMENT_BYTES:
+        raise HTTPException(status_code=413, detail="attachment larger than 50 MB")
+    try:
+        return archive.save_attachment(_root(), file.filename or "attachment", data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/attachment")
+def get_attachment(path: str) -> FileResponse:
+    try:
+        attachment = archive.open_attachment(_root(), path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    media_type = mimetypes.guess_type(attachment.name)[0] or "application/octet-stream"
+    return FileResponse(attachment, media_type=media_type)
 
 
 @app.get("/api/search")

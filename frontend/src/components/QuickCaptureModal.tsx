@@ -1,22 +1,29 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { ApiError, api } from "../api";
+import { enqueue, localDateIso, localTimeHHMM, queuedCount } from "../captureQueue";
 import type { NoteInfo } from "../types";
 
 interface QuickCaptureModalProps {
   notes: NoteInfo[];
   onClose: () => void;
   onCaptured: (path: string) => void;
+  /** Called when the backend is unreachable and the entry was queued (spec §5.6). */
+  onQueued?: (count: number) => void;
 }
 
 /**
  * Global quick entry (spec §5.4): a short observation is appended,
  * timestamped, to today's note by default or to a chosen destination.
  * Open with Alt+Q or the sidebar button.
+ *
+ * Offline (spec §5.6): if the API cannot be reached, the entry is queued
+ * locally with the device's date and time and synchronises automatically.
  */
 export default function QuickCaptureModal({
   notes,
   onClose,
   onCaptured,
+  onQueued,
 }: QuickCaptureModalProps) {
   const [text, setText] = useState("");
   const [destination, setDestination] = useState("");
@@ -36,6 +43,17 @@ export default function QuickCaptureModal({
       onCaptured(result.path);
       onClose();
     } catch (err) {
+      if (err instanceof ApiError && err.kind === "network") {
+        enqueue({
+          text: text.trim(),
+          destination,
+          clientDate: localDateIso(),
+          clientTime: localTimeHHMM(),
+        });
+        onQueued?.(queuedCount());
+        onClose();
+        return;
+      }
       setStatus((err as Error).message);
       setSaving(false);
     }
