@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import BacklinksPanel from "../components/BacklinksPanel";
 import Calendar from "../components/Calendar";
+import DayPhotos from "../components/DayPhotos";
 import NoteView from "../components/NoteView";
 import { api } from "../api";
 import type { Backlink, NoteInfo } from "../types";
@@ -102,6 +103,7 @@ export default function Journal({ notes, theme, onNotesChanged }: JournalProps) 
           </div>
           <h2>{formatHeading(dateIso)}</h2>
         </header>
+        <DayPhotos dateIso={dateIso} />
         <NoteView
           key={dateIso}
           path={dailyPath(dateIso)}

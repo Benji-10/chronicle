@@ -2,29 +2,38 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
-import type { SearchHit } from "../types";
+import type { MediaPhoto, PhotoSearchResult, SearchHit } from "../types";
 
 /**
- * Plain text search for Phase 1. Natural-language AI retrieval arrives
- * with Khoj in Phase 2 (spec §6); this view will then switch to the
- * retrieval adapter without changing the rest of the app.
+ * Search across notes (Phase 1 text search; AI retrieval arrives with Khoj
+ * in Phase 2) and photographs (Phase 5): the media index is searched in
+ * parallel, and image results show alongside note results.
  */
 export default function Search() {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[] | null>(null);
+  const [photoResults, setPhotoResults] = useState<PhotoSearchResult | null>(null);
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
 
   const run = async (event: FormEvent) => {
     event.preventDefault();
-    if (!query.trim() || busy) return;
+    const q = query.trim();
+    if (!q || busy) return;
     setBusy(true);
     try {
-      setHits(await api.search(query));
+      const [notes, photos] = await Promise.all([
+        api.search(q),
+        api.photoSearch(q).catch(() => null),
+      ]);
+      setHits(notes);
+      setPhotoResults(photos);
     } finally {
       setBusy(false);
     }
   };
+
+  const photoHits: MediaPhoto[] = photoResults?.results ?? [];
 
   return (
     <div className="search pane">
@@ -48,6 +57,38 @@ export default function Search() {
           {busy ? "Searching…" : "Search"}
         </button>
       </form>
+
+      {photoHits.length > 0 && (
+        <section className="search-photos">
+          <h3>Photographs</h3>
+          {photoResults && !photoResults.semantic && (
+            <p className="muted">
+              Filename and camera matches. Visual content search needs an
+              embedding model on the server.
+            </p>
+          )}
+          <div className="photo-strip">
+            {photoHits.slice(0, 12).map((photo) => (
+              <button
+                type="button"
+                key={photo.path}
+                onClick={() =>
+                  navigate(`/photos?photo=${encodeURIComponent(photo.path)}`)
+                }
+                title={photo.filename}
+              >
+                <img
+                  src={api.mediaUrl(photo.thumbUrl)}
+                  alt={photo.filename}
+                  crossOrigin="use-credentials"
+                  loading="lazy"
+                />
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       {hits &&
         (hits.length === 0 ? (
           <p className="muted">No matches.</p>
