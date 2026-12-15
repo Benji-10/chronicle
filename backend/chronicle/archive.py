@@ -7,8 +7,9 @@ archive so they keep resolving (spec §4.5).
 """
 from __future__ import annotations
 
+import mimetypes
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import yaml
@@ -18,6 +19,14 @@ from .config import DEFAULT_FOLDERS
 WIKILINK_RE = re.compile(r"\[\[([^\[\]|]+?)(?:\|([^\[\]]+?))?\]\]")
 FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*\n?", re.DOTALL)
 SYSTEM_PREFIX = "System/"
+
+
+class NoteConflict(Exception):
+    """A save would overwrite a note changed elsewhere (spec §5.6)."""
+
+    def __init__(self, rel: str):
+        super().__init__(f"note was changed elsewhere while you were editing: {rel}")
+        self.path = rel
 
 
 class _PlainStrLoader(yaml.SafeLoader):
@@ -235,12 +244,26 @@ def read_note(root: Path, rel: str) -> dict:
     }
 
 
-def write_note(root: Path, rel: str, content: str) -> dict:
+def write_note(
+    root: Path, rel: str, content: str, expected_updated: str | None = None
+) -> dict:
+    """Save *content*, unless the note changed under us since *expected_updated*.
+
+    Concurrent edits to the same note must be surfaced, not silently
+    overwritten (spec §5.6): callers pass the ``updated`` value they last
+    loaded; a mismatch raises NoteConflict instead of writing. Passing
+    ``None`` (the default) forces the save — used for the initial write and
+    after the user explicitly chooses to keep their version.
+    """
     path = safe_join(root, rel)
     if path.suffix.lower() != ".md":
         raise ValueError("only .md notes are supported")
     if not path.exists():
         raise FileNotFoundError(f"note not found: {rel}")
+    if expected_updated is not None:
+        meta, _ = parse_note(path.read_text(encoding="utf-8"))
+        if str(meta.get("updated", "")) != expected_updated:
+            raise NoteConflict(rel)
     now = datetime.now().isoformat(timespec="seconds")
     path.write_text(_patch_updated(content, now), encoding="utf-8")
     return {"path": rel, "updated": now}
@@ -417,27 +440,58 @@ def _update_links_after_rename(root: Path, old_rel: str, new_rel: str) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Quick capture (spec §5.4) and plain-text search
+# Quick capture (spec §5.4), search, and offline synchronisation (spec §5.6)
 
 
-def quick_capture(root: Path, text: str, destination: str | None = None) -> dict:
+def _parse_client_date(value: str | None) -> date | None:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def quick_capture(
+    root: Path,
+    text: str,
+    destination: str | None = None,
+    client_date: str | None = None,
+    client_time: str | None = None,
+) -> dict:
+    """Append a timestamped entry; conflict-free by design (spec §5.6).
+
+    The "current day" is the *client* device's local date, not the server
+    clock: quick captures queued offline carry their original date and time,
+    which are honoured here. Malformed values fall back to the server clock.
+    """
     entry_text = text.strip()
     if not entry_text:
         raise ValueError("quick capture text is empty")
     now = datetime.now()
+    day = _parse_client_date(client_date) or now.date()
+    stamp = (
+        client_time.strip()
+        if client_time and re.match(r"^([01]?\d|2[0-3]):[0-5]\d$", client_time.strip())
+        else now.strftime("%H:%M")
+    )
     if destination:
         path = safe_join(root, destination)
         if not path.is_file():
             raise FileNotFoundError(f"destination note not found: {destination}")
         rel = path.relative_to(root).as_posix()
     else:
-        rel = ensure_daily_note(root, now.date())
+        rel = ensure_daily_note(root, day)
         path = safe_join(root, rel)
     existing = path.read_text(encoding="utf-8")
     if existing and not existing.endswith("\n"):
         existing += "\n"
+    appended = existing + f"\n- {stamp} — {entry_text}\n"
+    # Bump ``updated`` so a concurrently open editor on another device is
+    # told about the change instead of silently overwriting it (spec §5.6).
     path.write_text(
-        existing + f"\n- {now.strftime('%H:%M')} — {entry_text}\n", encoding="utf-8"
+        _patch_updated(appended, now.isoformat(timespec="seconds")),
+        encoding="utf-8",
     )
     return {"path": rel, "appended": entry_text}
 
@@ -463,3 +517,218 @@ def search_notes(root: Path, query: str, limit: int = 50) -> list[dict]:
         if len(results) >= limit:
             break
     return results
+
+
+# ---------------------------------------------------------------------------
+# Related note discovery (spec §10 Phase 4)
+
+
+def _link_summary(root: Path, resolved: str) -> dict:
+    rel_path = f"{resolved}.md"
+    target = root / rel_path
+    if target.is_file():
+        meta, body = parse_note(target.read_text(encoding="utf-8"))
+        return {"path": rel_path, "title": note_title(rel_path, meta, body)}
+    return {"path": rel_path, "title": Path(resolved).name}
+
+
+def outgoing_links(root: Path, rel: str) -> list[dict]:
+    """Resolved wikilink destinations of *rel*, in order, deduplicated."""
+    path = safe_join(root, rel)
+    if path.suffix.lower() != ".md" or not path.is_file():
+        raise FileNotFoundError(f"note not found: {rel}")
+    index = _build_index(root)
+    source = _norm_target(rel)
+    seen: set[str] = set()
+    results: list[dict] = []
+    for match in WIKILINK_RE.finditer(path.read_text(encoding="utf-8")):
+        resolved = _resolve(root, match.group(1), index)
+        if resolved is None or resolved == source or resolved in seen:
+            continue
+        seen.add(resolved)
+        results.append(_link_summary(root, resolved))
+    return results
+
+
+def _link_map(root: Path) -> dict[str, set[str]]:
+    """Source note path (no .md) → set of resolved wikilink targets."""
+    index = _build_index(root)
+    mapping: dict[str, set[str]] = {}
+    for path, rel in _iter_markdown(root):
+        targets: set[str] = set()
+        for match in WIKILINK_RE.finditer(path.read_text(encoding="utf-8")):
+            resolved = _resolve(root, match.group(1), index)
+            if resolved is not None and resolved != _norm_target(rel):
+                targets.add(resolved)
+        mapping[_norm_target(rel)] = targets
+    return mapping
+
+
+def related_notes(root: Path, rel: str, limit: int = 10) -> list[dict]:
+    """Notes that link to the same destinations as *rel* (co-references)."""
+    mapping = _link_map(root)
+    source = _norm_target(rel)
+    targets = mapping.get(source, set())
+    results: list[dict] = []
+    for other, other_targets in mapping.items():
+        if other == source:
+            continue
+        shared = targets & other_targets
+        if shared:
+            summary = _link_summary(root, other)
+            summary["shared"] = len(shared)
+            results.append(summary)
+    results.sort(key=lambda item: (-item["shared"], item["path"]))
+    return results[:limit]
+
+
+# ---------------------------------------------------------------------------
+# Archive statistics (spec §10 Phase 4)
+
+
+def _to_date(value: str) -> date | None:
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _current_streak(days: set[date], today: date) -> int:
+    """Consecutive daily entries ending today (or yesterday, pre-entry)."""
+    end = today if today in days else today - timedelta(days=1)
+    streak = 0
+    while end in days:
+        streak += 1
+        end -= timedelta(days=1)
+    return streak
+
+
+def _longest_streak(sorted_days: list[date]) -> int:
+    best = current = 0
+    previous: date | None = None
+    for day in sorted_days:
+        current = current + 1 if previous and (day - previous).days == 1 else 1
+        best = max(best, current)
+        previous = day
+    return best
+
+
+def stats(root: Path, today: date | None = None) -> dict:
+    """Archive-wide statistics: totals, streaks, words, most-linked notes."""
+    today = today or datetime.now().date()
+    index = _build_index(root)
+    by_type: dict[str, int] = {}
+    daily_days: set[date] = set()
+    words = 0
+    link_counts: dict[str, int] = {}
+    total = 0
+    for path, rel in _iter_markdown(root):
+        total += 1
+        text = path.read_text(encoding="utf-8")
+        meta, body = parse_note(text)
+        note_type = str(meta.get("type") or default_type(rel))
+        by_type[note_type] = by_type.get(note_type, 0) + 1
+        if note_type == "daily":
+            day = _to_date(str(meta.get("date", "")))
+            if day:
+                daily_days.add(day)
+        words += len(body.split())
+        for match in WIKILINK_RE.finditer(text):
+            resolved = _resolve(root, match.group(1), index)
+            if resolved is not None:
+                link_counts[resolved] = link_counts.get(resolved, 0) + 1
+
+    sorted_days = sorted(daily_days)
+    mentions = {
+        f"{resolved}.md": count
+        for resolved, count in link_counts.items()
+        if (root / f"{resolved}.md").is_file()
+    }
+    top_linked = []
+    for resolved, count in sorted(link_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]:
+        summary = _link_summary(root, resolved)
+        summary["target"] = resolved
+        summary["count"] = count
+        top_linked.append(summary)
+    return {
+        "notes": total,
+        "by_type": by_type,
+        "daily_count": len(daily_days),
+        "first_day": sorted_days[0].isoformat() if sorted_days else None,
+        "last_day": sorted_days[-1].isoformat() if sorted_days else None,
+        "current_streak": _current_streak(daily_days, today),
+        "longest_streak": _longest_streak(sorted_days),
+        "words": words,
+        "top_linked": top_linked,
+        "mentions": mentions,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Attachments (spec §4.1 folders, §5.3 insertion; photos expand in Phase 5)
+
+_ATTACHMENT_KIND_FOLDERS = {"image": "Photos", "document": "Documents", "other": "Other"}
+_DISALLOWED_ATTACHMENT_SUFFIXES = {".md", ".markdown"}
+
+
+def _attachment_kind(suffix: str) -> str:
+    mime, _ = mimetypes.guess_type(f"file{suffix}", strict=False)
+    if mime and mime.startswith("image/"):
+        return "image"
+    if mime and (
+        mime.startswith("text/")
+        or mime == "application/pdf"
+        or "word" in mime
+        or "document" in mime
+        or "sheet" in mime
+        or "presentation" in mime
+    ):
+        return "document"
+    return "other"
+
+
+def save_attachment(
+    root: Path, filename: str, data: bytes, today: date | None = None
+) -> dict:
+    """Store an uploaded binary under Attachments/<kind>/<year>/.
+
+    Markdown is refused: it belongs in the archive as a note. The stored
+    filename is sanitised; existing names get a numeric suffix.
+    """
+    if not data:
+        raise ValueError("attachment is empty")
+    suffix = Path(filename).suffix.lower()
+    if suffix in _DISALLOWED_ATTACHMENT_SUFFIXES:
+        raise ValueError("Markdown files are notes, not attachments")
+    today = today or datetime.now().date()
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(filename).stem).strip("-.")
+    if not stem:
+        stem = "attachment"
+    kind = _attachment_kind(suffix)
+    directory = root / "Attachments" / _ATTACHMENT_KIND_FOLDERS[kind] / str(today.year)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{stem}{suffix}"
+    counter = 2
+    while path.exists():
+        path = directory / f"{stem}-{counter}{suffix}"
+        counter += 1
+    path.write_bytes(data)
+    return {
+        "path": path.relative_to(root).as_posix(),
+        "kind": kind,
+    }
+
+
+def open_attachment(root: Path, rel: str) -> Path:
+    """Resolve an attachment path; only Attachments/ is servable, and never .md."""
+    path = safe_join(root, rel)
+    attachments_root = (root / "Attachments").resolve()
+    try:
+        path.relative_to(attachments_root)
+    except ValueError:
+        raise ValueError(f"not an attachment: {rel}") from None
+    if path.suffix.lower() in _DISALLOWED_ATTACHMENT_SUFFIXES:
+        raise ValueError(f"not an attachment: {rel}")
+    if not path.is_file():
+        raise FileNotFoundError(f"attachment not found: {rel}")
+    return path
