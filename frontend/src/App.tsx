@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { NavLink, Route, Routes } from "react-router-dom";
-import LoginGate from "components/LoginGate";
+import LoginGate from "./components/LoginGate";
 import InstallPrompt from "./components/InstallPrompt";
 import QuickCaptureModal from "./components/QuickCaptureModal";
 import ArchivePage from "./pages/ArchivePage";
@@ -240,7 +240,7 @@ export default function App() {
               }
             />
             <Route
-              path="//explore"
+              path="/explore"
               element={
                 <Explore notes={notes} theme={theme} onNotesChanged={refreshNotes} />
               }

@@ -32,30 +32,13 @@ export default function FolderTree({
               <span className="chevron">{isOpen ? "▾" : "▸"}</span> {name}
             </button>
             {isOpen && (
-              <>
-                <FolderTree
-                  node={child}
-                  selectedPath={selectedPath}
-                  onSelect={onSelect}
-                />
-                <ul>
-                  {child.notes.map((note) => (
-                    <li key={note.path}>
-                      <button
-                        type="button"
-                        className={
-                          note.path === selectedPath
-                            ? "note selected"
-                            : "note"
-                        }
-                        onClick={() => onSelect(note.path)}
-                      >
-                        {note.title}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </>
+              // The recursion renders the child's folders AND its notes;
+              // listing child.notes here as well showed every note twice.
+              <FolderTree
+                node={child}
+                selectedPath={selectedPath}
+                onSelect={onSelect}
+              />
             )}
           </li>
         );

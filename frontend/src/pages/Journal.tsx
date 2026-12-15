@@ -17,6 +17,7 @@ const FULL_WEEKDAYS = [
 interface JournalProps {
   notes: NoteInfo[];
   theme: "light" | "dark";
+  onNotesChanged?: () => void;
 }
 
 function todayIso(): string {
@@ -42,7 +43,7 @@ function formatHeading(iso: string): string {
 }
 
 /** The daily journal: calendar, date navigation, today's entry, backlinks. */
-export default function Journal({ notes, theme }: JournalProps) {
+export default function Journal({ notes, theme, onNotesChanged }: JournalProps) {
   const [params, setParams] = useSearchParams();
   const dateIso = params.get("date") ?? todayIso();
   const [backlinks, setBacklinks] = useState<Backlink[]>([]);
@@ -108,6 +109,8 @@ export default function Journal({ notes, theme }: JournalProps) {
           notes={notes}
           theme={theme}
           onBacklinks={setBacklinks}
+          onNotesChanged={onNotesChanged}
+          allowRename={false}
         />
       </main>
       <aside className="journal-links">
