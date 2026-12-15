@@ -112,11 +112,9 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
     () => [
       markdown({ base: markdownLanguage }),
       autocompletion({
-        override: [
-          wikilinkCompletionSource(notes, (target) =>
-            createRef.current ? createRef.current(target) : Promise.resolve(null),
-          ),
-        ],
+        override: [wikilinkCompletionSource(notes, (target) =>
+          createRef.current ? createRef.current(target) : Promise.resolve(null),
+        )],
       }),
     ],
     [notes],
