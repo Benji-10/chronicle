@@ -74,6 +74,29 @@ def import_max_bytes() -> int:
         return 2 * 1024 * 1024 * 1024
 
 
+def retriever_name() -> str:
+    """Active retriever (spec §6.2, §10 Phase 3).
+
+    $CHRONICLE_RETRIEVER: ``bm25`` (default, ranked lexical retrieval) or
+    ``substring`` (the Phase 1 baseline, kept for evaluation comparison).
+    Unknown values fall back to ``bm25``.
+    """
+    name = os.environ.get("CHRONICLE_RETRIEVER", "bm25").strip().lower()
+    return name if name in {"bm25", "substring"} else "bm25"
+
+
+def embedding_model() -> str:
+    """Embedding model for the semantic index, when one is deployed.
+
+    $CHRONICLE_EMBEDDING_MODEL (spec §6.2). Empty means lexical-only
+    retrieval. Known values for Phase 2 benchmarking: ``khoj-default``,
+    ``qwen3-embedding-0.6b``, ``baai/bge-m3`` — free-form because the
+    final model names come from the Khoj-side configuration. Changing the
+    value invalidates the retrieval index (re-index on model change).
+    """
+    return os.environ.get("CHRONICLE_EMBEDDING_MODEL", "").strip()
+
+
 def settings_path(root: Path) -> Path:
     return root / "System" / "Settings" / "settings.json"
 
