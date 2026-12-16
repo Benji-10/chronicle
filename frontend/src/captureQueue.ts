@@ -59,6 +59,16 @@ export function queuedCount(): number {
   return read().length;
 }
 
+/** All queued captures, oldest first — shown by the offline queue viewer. */
+export function queuedItems(): QueuedCapture[] {
+  return read();
+}
+
+/** Drop a single queued capture (the offline queue viewer's delete button). */
+export function removeQueued(id: string): void {
+  write(read().filter((item) => item.id !== id));
+}
+
 export function enqueue(
   entry: Omit<QueuedCapture, "id" | "queuedAt">,
 ): QueuedCapture {
@@ -69,10 +79,6 @@ export function enqueue(
   };
   write([...read(), item]);
   return item;
-}
-
-function remove(id: string): void {
-  write(read().filter((item) => item.id !== id));
 }
 
 export function subscribe(listener: Listener): () => void {
@@ -102,7 +108,7 @@ export async function drainQueue(): Promise<DrainResult> {
         item.clientDate,
         item.clientTime,
       );
-      remove(item.id);
+      removeQueued(item.id);
       synced += 1;
     } catch (err) {
       const permanent =
@@ -110,7 +116,7 @@ export async function drainQueue(): Promise<DrainResult> {
         err.kind === "http" &&
         (err.status === 400 || err.status === 404 || err.status === 409);
       if (permanent) {
-        remove(item.id);
+        removeQueued(item.id);
         dropped += 1;
         continue;
       }
