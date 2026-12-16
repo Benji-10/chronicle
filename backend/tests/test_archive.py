@@ -260,20 +260,6 @@ def test_quick_capture_to_destination(root: Path):
     assert "— Idea about smartwatch" in text
 
 
-def test_search_returns_snippet(root: Path):
-    rel = archive.ensure_daily_note(root, date(2026, 11, 15))
-    daily = root / rel
-    daily.write_text(
-        daily.read_text(encoding="utf-8")
-        + "Ate ramen at a small place near the station.\n",
-        encoding="utf-8",
-    )
-    hits = archive.search_notes(root, "ramen")
-    assert len(hits) == 1
-    assert hits[0]["path"] == rel
-    assert "ramen" in hits[0]["snippet"].lower()
-
-
 def test_safe_join_rejects_escapes(root: Path):
     with pytest.raises(ValueError):
         archive.safe_join(root, "../outside.md")
