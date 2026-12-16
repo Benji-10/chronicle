@@ -27,6 +27,31 @@ export interface SearchHit {
   path: string;
   title: string;
   snippet: string;
+  /** BM25 relevance score (0 for the substring baseline). */
+  score: number;
+}
+
+/** One supporting record in a research answer (spec §6.4–6.5). */
+export interface ResearchEntry {
+  path: string;
+  title: string;
+  day: string | null;
+  excerpt: string;
+  score: number;
+  cancelled: boolean;
+}
+
+export interface ResearchResult {
+  query: string;
+  mode: "aggregate" | "when-last" | "list";
+  summary: string;
+  counted: number;
+  cancelledCount: number;
+  mayBeIncomplete: boolean;
+  disclaimer: string;
+  dateFilter: { from: string; to: string; label: string } | null;
+  entities: string[];
+  entries: ResearchEntry[];
 }
 
 export interface TreeNode {
@@ -66,44 +91,35 @@ export interface ArchiveStats {
   current_streak: number;
   longest_streak: number;
   words: number;
-  top_linked: { target: string; path: string; title: string; count: number }[];
+  top_linked: { path: string; title: string; target: string; count: number }[];
   mentions: Record<string, number>;
 }
 
 export interface MediaPhoto {
   path: string;
-  external: boolean;
   filename: string;
-  size: number;
+  thumbUrl: string;
   takenAt: string | null;
-  takenDate: string | null;
   takenSource: string | null;
-  width: number | null;
-  height: number | null;
   make: string | null;
   model: string | null;
-  latitude: number | null;
-  longitude: number | null;
-  caption: string | null;
-  sha256: string;
-  hasEmbedding: boolean;
-  url: string;
-  thumbUrl: string;
-  exif?: Record<string, string | number>;
+  width: number | null;
+  height: number | null;
+  month: string;
+  external: boolean;
+  notes: { path: string; title: string }[];
 }
 
 export interface MediaPhotoDetail extends MediaPhoto {
-  notes: { path: string; title: string; embed: boolean }[];
+  gps: { lat: number; lon: number } | null;
+  similar: MediaPhoto[];
+  sizeBytes: number;
 }
 
 export interface MediaStatus {
   total: number;
-  external: number;
   embedded: number;
-  earliest: string | null;
-  latest: string | null;
-  lastScan: string | null;
-  embedder: { available: boolean; model: string | null };
+  embedder: { available: boolean; model: string | null; reason: string | null };
 }
 
 export interface PhotoSearchResult {
@@ -114,8 +130,7 @@ export interface PhotoSearchResult {
 export interface TakeoutImportResult {
   imported: number;
   skippedDuplicates: number;
-  missingMetadata: number;
   external: boolean;
-  photos: MediaPhoto[];
-  warning: string | null;
+  photos: { path: string }[];
+  warning?: string;
 }

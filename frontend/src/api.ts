@@ -9,6 +9,7 @@ import type {
   NoteInfo,
   PhotoSearchResult,
   RelatedResult,
+  ResearchResult,
   SearchHit,
   TakeoutImportResult,
   TreeNode,
@@ -153,6 +154,11 @@ export const api = {
   stats: () => request<ArchiveStats>("/api/stats"),
   search: (query: string) =>
     request<SearchHit[]>(`/api/search?q=${encodeURIComponent(query)}`),
+  /** Research mode (spec §6.4): evidence-first answers with citations. */
+  research: (query: string) =>
+    request<ResearchResult>(
+      `/api/research?q=${encodeURIComponent(query)}`,
+    ),
   /**
    * Upload a binary attachment (multipart). Kept out of request() because
    * request() is JSON-only. Returns the stored path and its kind, which the
