@@ -1,4 +1,4 @@
-"""Markdown archive operations: notes, daily notes, wikilinks, backlinks, search.
+"""Markdown archive operations: notes, daily notes, wikilinks, backlinks.
 
 All public functions take an explicit archive root so they are easy to test.
 Original Markdown files are the source of truth: nothing here rewrites user
@@ -494,29 +494,6 @@ def quick_capture(
         encoding="utf-8",
     )
     return {"path": rel, "appended": entry_text}
-
-
-def search_notes(root: Path, query: str, limit: int = 50) -> list[dict]:
-    needle = query.strip().lower()
-    if not needle:
-        return []
-    results = []
-    for path, rel in _iter_markdown(root):
-        text = path.read_text(encoding="utf-8")
-        position = text.lower().find(needle)
-        if position == -1:
-            continue
-        meta, body = parse_note(text)
-        results.append(
-            {
-                "path": rel,
-                "title": note_title(rel, meta, body),
-                "snippet": _snippet(text, position, position + len(needle)),
-            }
-        )
-        if len(results) >= limit:
-            break
-    return results
 
 
 # ---------------------------------------------------------------------------
