@@ -43,7 +43,13 @@ export default function QuickCaptureModal({
       onCaptured(result.path);
       onClose();
     } catch (err) {
-      if (err instanceof ApiError && err.kind === "network") {
+      // No API reachable (offline, or an origin that is not the backend —
+      // e.g. the deployed frontend before any API is connected): queue
+      // locally with the device's date and time and sync later (spec §5.6).
+      if (
+        err instanceof ApiError &&
+        (err.kind === "network" || err.kind === "protocol")
+      ) {
         enqueue({
           text: text.trim(),
           destination,
