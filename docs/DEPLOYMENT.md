@@ -35,7 +35,9 @@ Oracle Cloud Always Free VM (Ampere A1: 2 OCPU, 12 GB RAM)
   static build deployed to Netlify from the existing Git workflow. It talks to
   the backend exclusively through the REST API; the backend origin is a build
   variable (`VITE_API_BASE_URL`), so pointing the same build at localhost or
-  the Oracle VM requires no code changes.
+  the Oracle VM requires no code changes. Until that variable is set, the
+  deployment's in-app connection screen can point each device at any reachable
+  backend at runtime (see README, "Using Chronicle before the cloud VM").
 - **Archive, indexing and AI loosely coupled.** Markdown files are the source of
   truth. SQLite metadata and Khoj's vector index are caches that can be
   rebuilt from the archive. Khoj sits behind an adapter so it can be replaced.

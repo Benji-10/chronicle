@@ -5,12 +5,16 @@ import { api, ApiError } from "../api";
 /**
  * Phase 2 sign-in gate: shown when the API reports that a session is
  * required (spec §8: authenticated access in production). Signing in
- * issues the session cookie used by every later request.
+ * issues the session cookie used by every later request. A link to the
+ * connection screen offers a way back when the wrong origin is connected.
  */
 export default function LoginGate({
   onAuthenticated,
+  onConnection,
 }: {
   onAuthenticated: () => void;
+  /** Opens the API connection screen (e.g. to pick a different origin). */
+  onConnection?: () => void;
 }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -57,6 +61,11 @@ export default function LoginGate({
             {busy ? "Signing in…" : "Sign in"}
           </button>
         </div>
+        {onConnection && (
+          <button type="button" className="linklike" onClick={onConnection}>
+            Use a different API origin
+          </button>
+        )}
       </form>
     </div>
   );

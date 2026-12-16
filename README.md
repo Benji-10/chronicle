@@ -180,14 +180,51 @@ cd backend && python -m eval.run --check
 scripts/smoke_phase3.sh python3
 ```
 
+### Using Chronicle before the cloud VM
+
+The cloud stack (Oracle VM, TLS, Khoj — issue #2) does not exist yet, but
+Chronicle is usable today. The frontend build deployed to Netlify simply has
+no backend at its own address, so it opens a connection screen instead. Three
+ways to use the app now, most local first:
+
+1. **Single process on your computer — fully functional today.** Build the
+   frontend once and run the backend as described above: the app at
+   `http://localhost:8000` is the whole of Chronicle, installable as a PWA.
+2. **On your phone over the same Wi-Fi.** Start the backend with
+   `uvicorn chronicle.main:app --host 0.0.0.0 --app-dir backend` and open
+   `http://<your-computer-ip>:8000` on the phone. It works in the phone
+   browser; installing as a PWA and the offline shell need a *secure
+   context* (localhost or HTTPS), which a plain LAN address is not.
+3. **The deployed Netlify frontend + a backend reachable over HTTPS.** Run
+   your backend anywhere reachable — e.g. your computer behind a free HTTPS
+   tunnel (Tailscale Funnel terminates TLS on your machine; Cloudflare
+   Tunnel relays through Cloudflare's edge) — then connect from the app:
+   1. On the backend, allow the frontend's origin and require a password,
+      since the API is reachable beyond localhost:
+      `CHRONICLE_CORS_ORIGINS=https://<your-netlify-site>` plus
+      `CHRONICLE_PASSWORD_HASH` / `CHRONICLE_SESSION_SECRET` (see
+      `backend/chronicle/auth.py`).
+   2. In the app: **API connection** → enter the backend origin →
+      **Test** → **Save & connect**. The origin is stored per device; no
+      rebuild is needed, and an HTTPS page cannot call a plain-http backend
+      (the screen says so before the browser does).
+
+Without any backend, the deployed app still runs in **capture-only offline
+mode**: quick captures queue in the browser — the offline banner's *View
+queued captures* lists and deletes them — and sync automatically once an API
+is connected. The "Powered by Netlify" badge is hidden by the app stylesheet;
+it can also be switched off in the Netlify UI (Project configuration →
+General → Powered by Netlify badge) where the plan allows.
+
 ### Pointing the frontend at a different backend
 
 The frontend talks to the backend exclusively through the REST API. Its origin
 defaults to same-origin (dev proxy or single-process mode); set
 `VITE_API_BASE_URL` (see `frontend/.env.example`) to target a deployed backend,
-e.g. when hosting on Netlify. On the backend side, add the frontend's origin to
-`CHRONICLE_CORS_ORIGINS`. This is the boundary that lets the Oracle VM arrive
-in Phase 2 without frontend changes.
+e.g. when hosting on Netlify — or change it per device at runtime with the
+in-app connection screen (see above). On the backend side, add the frontend's
+origin to `CHRONICLE_CORS_ORIGINS`. This is the boundary that lets the Oracle
+VM arrive in Phase 2 without frontend changes.
 
 ### Where notes live
 
@@ -203,7 +240,7 @@ python -m pytest
 
 ## Status
 
-Phase 1 (core diary, #7) and the Phase 2 API work (#9) are merged: the PWA builds on Netlify from `main`, API authentication (scrypt + signed session cookies), the frontend sign-in gate and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in; Khoj/Ollama follow once the VM exists and can be benchmarked (#2). Phase 4 (#4) adds Explore's category/timeline/statistics views, offline capture with synchronisation and conflict handling, the note rename UI, attachment upload and install prompts. Phase 5 (#5) adds the photograph media index: EXIF extraction, the Photos gallery with detail/similar views, date-based retrieval in the journal, text and (optionally, with an embedding model) semantic image search, and Google Takeout import. Phase 3 (#3) delivers the retrieval evaluation harness (golden corpus, judged queries, metrics, regression guard), upgrades search from substring matching to ranked BM25, and adds evidence-based research mode with cancelled-plan separation, date filters and honest recorded-entry counts — semantic embedding benchmarking follows with the Phase 2 VM.
+Phase 1 (core diary, #7) and the Phase 2 API work (#9) are merged: the PWA builds on Netlify from `main`, API authentication (scrypt + signed session cookies), the frontend sign-in gate and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in; Khoj/Ollama follow once the VM exists and can be benchmarked (#2). Phase 4 (#4) adds Explore's category/timeline/statistics views, offline capture with synchronisation and conflict handling, the note rename UI, attachment upload and install prompts. Phase 5 (#5) adds the photograph media index: EXIF extraction, the Photos gallery with detail/similar views, date-based retrieval in the journal, text and (optionally, with an embedding model) semantic image search, and Google Takeout import. Phase 3 (#3) delivers the retrieval evaluation harness (golden corpus, judged queries, metrics, regression guard), upgrades search from substring matching to ranked BM25, and adds evidence-based research mode with cancelled-plan separation, date filters and honest recorded-entry counts — semantic embedding benchmarking follows with the Phase 2 VM. The frontend also works before the VM exists: a runtime connection screen points any deployment at a reachable backend, or the app continues in capture-only offline mode (see "Using Chronicle before the cloud VM").
 
 ## Licence
 

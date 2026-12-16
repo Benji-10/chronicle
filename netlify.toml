@@ -14,6 +14,9 @@
 # Set in the Netlify UI (Site settings → Environment variables) once the
 # backend exists, then redeploy:
 #   VITE_API_BASE_URL = "https://<your-backend-origin>"
+# Not required to use the deployment: the app's "API connection" screen can
+# point each device at a reachable backend at runtime (see README, "Using
+# Chronicle before the cloud VM").
 
 # SPA fallback: all routes are served by index.html
 [[redirects]]

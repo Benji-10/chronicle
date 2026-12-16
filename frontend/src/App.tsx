@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { NavLink, Route, Routes } from "react-router-dom";
+import ApiConnection from "./components/ApiConnection";
 import LoginGate from "./components/LoginGate";
 import InstallPrompt from "./components/InstallPrompt";
 import QuickCaptureModal from "./components/QuickCaptureModal";
@@ -9,10 +10,12 @@ import Journal from "./pages/Journal";
 import NotePage from "./pages/NotePage";
 import Photos from "./pages/Photos";
 import Search from "./pages/Search";
-import { api, ApiError } from "./api";
+import { api, ApiError, onApiBaseChange } from "./api";
 import {
   drainQueue,
   queuedCount,
+  queuedItems,
+  removeQueued,
   subscribe as subscribeQueue,
 } from "./captureQueue";
 import type { NoteInfo } from "./types";
@@ -26,7 +29,9 @@ type Theme = "light" | "dark";
  * - "offline": the API could not be reached → soft mode: the app stays
  *   usable, quick captures are queued locally and synced later (spec §5.6)
  * - "misconfigured": the origin answered, but not with the API (HTML for an
- *   /api path) → hard gate; this build points at no backend
+ *   /api path) → connection screen: point this build at a reachable backend
+ *   (e.g. the single-process server on the user's machine) or continue in
+ *   capture-only offline mode — not the hard gate it was before the VM
  */
 type AuthState =
   | { status: "checking" }
@@ -45,6 +50,12 @@ export default function App() {
   const [auth, setAuth] = useState<AuthState>({ status: "checking" });
   const [online, setOnline] = useState(() => navigator.onLine);
   const [queueCount, setQueueCount] = useState(() => queuedCount());
+  // Connection screen: overlay opened from the app shell / sign-in gate.
+  const [connectionOpen, setConnectionOpen] = useState(false);
+  // Capture-only mode, chosen on the connection gate before any backend
+  // exists: the app stays usable for quick captures (spec §5.6).
+  const [offlineChoice, setOfflineChoice] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -95,6 +106,19 @@ export default function App() {
   useEffect(() => {
     probeSession();
   }, [probeSession]);
+
+  // When the API origin changes (connection screen), re-probe from scratch:
+  // leave capture-only offline mode and check the new origin's session.
+  useEffect(
+    () =>
+      onApiBaseChange(() => {
+        setOfflineChoice(false);
+        setConnectionOpen(false);
+        setAuth({ status: "checking" });
+        probeSession();
+      }),
+    [probeSession],
+  );
 
   useEffect(() => {
     if (auth.status === "ok") refreshNotes();
@@ -161,27 +185,40 @@ export default function App() {
     );
   }
 
-  if (auth.status === "misconfigured") {
+  if (auth.status === "misconfigured" && !offlineChoice) {
+    // Before the VM exists, this is the entry point of the deployed build:
+    // no API answered at this origin. Connect to a reachable backend, or
+    // continue in capture-only offline mode — not a dead end.
     return (
-      <div className="gate-wrap">
-        <div className="pane">
-          <h2>No Chronicle API at this address</h2>
-          <p className="error-text">{auth.message}</p>
-          <p className="muted">
-            The backend is not reachable from this build. Once it is deployed
-            (see docs/DEPLOYMENT.md), set VITE_API_BASE_URL to the API origin
-            and rebuild.
-          </p>
-        </div>
-      </div>
+      <ApiConnection
+        mode="gate"
+        detail={auth.message}
+        onContinueOffline={() => setOfflineChoice(true)}
+      />
     );
   }
 
   if (auth.status === "required") {
-    return <LoginGate onAuthenticated={() => setAuth({ status: "ok" })} />;
+    return (
+      <>
+        <LoginGate
+          onAuthenticated={() => setAuth({ status: "ok" })}
+          onConnection={() => setConnectionOpen(true)}
+        />
+        {connectionOpen && (
+          <ApiConnection
+            mode="settings"
+            onClose={() => setConnectionOpen(false)}
+          />
+        )}
+      </>
+    );
   }
 
-  const offlineNow = auth.status === "offline" || !online;
+  const offlineNow =
+    auth.status === "offline" ||
+    (auth.status === "misconfigured" && offlineChoice) ||
+    !online;
 
   return (
     <div className="app">
@@ -208,6 +245,13 @@ export default function App() {
         >
           {theme === "light" ? "Dark theme" : "Light theme"}
         </button>
+        <button
+          type="button"
+          className="connection"
+          onClick={() => setConnectionOpen(true)}
+        >
+          API connection
+        </button>
       </nav>
       <div className="main">
         <header className="mobilebar">
@@ -224,7 +268,45 @@ export default function App() {
           <div className="banner" role="status">
             Offline — notes cannot be edited right now, but quick captures are
             queued{queueCount > 0 ? ` (${queueCount})` : ""} and sync
-            automatically.
+            automatically.{" "}
+            <button
+              type="button"
+              className="linklike"
+              onClick={() => setConnectionOpen(true)}
+            >
+              Connect to a backend…
+            </button>
+          </div>
+        )}
+        {offlineNow && queueCount > 0 && (
+          <div className="banner banner-actions" role="status">
+            <button
+              type="button"
+              className="linklike"
+              onClick={() => setQueueOpen(!queueOpen)}
+            >
+              {queueOpen ? "Hide" : "View"} queued captures ({queueCount})
+            </button>
+          </div>
+        )}
+        {offlineNow && queueOpen && queueCount > 0 && (
+          <div className="queue-list pane">
+            {queuedItems().map((item) => (
+              <div className="queue-item" key={item.id}>
+                <div className="queue-meta muted">
+                  {item.clientDate} {item.clientTime} →{" "}
+                  {item.destination || "today's daily note"}
+                </div>
+                <p className="queue-text">{item.text}</p>
+                <button
+                  type="button"
+                  className="linklike"
+                  onClick={() => removeQueued(item.id)}
+                >
+                  Delete
+                </button>
+              </div>
+            ))}
           </div>
         )}
         {!offlineNow && queueCount > 0 && (
@@ -296,6 +378,9 @@ export default function App() {
       )}
       <InstallPrompt />
       {flash && <div className="flash">{flash}</div>}
+      {connectionOpen && (
+        <ApiConnection mode="settings" onClose={() => setConnectionOpen(false)} />
+      )}
     </div>
   );
 }
