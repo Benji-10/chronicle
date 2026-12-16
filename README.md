@@ -42,6 +42,7 @@ provisioned in Phase 2, not yet).
 
 - **[Requirements specification v1.1](docs/SPEC.md)** — full scope: architecture, Markdown storage format, UI, semantic retrieval design, photo integration, milestones and acceptance criteria.
 - **[Deployment architecture](docs/DEPLOYMENT.md)** — the Netlify + Oracle Cloud target topology, security posture and backup plan.
+- **[Retrieval evaluation](docs/EVALUATION.md)** — the Phase 3 harness, baseline results and known strengths/limitations of the retrieval stack.
 
 ## Roadmap
 
@@ -144,6 +145,41 @@ Phase 2 (#2).
 scripts/smoke_phase5.sh python3
 ```
 
+### Search and research (Phase 3, spec §6)
+
+Search is now **ranked** (BM25 over note passages, dependency-free and
+entirely local) instead of whole-string matching: the evaluation harness in
+`backend/eval/` measures every change — a golden diary corpus, 24 judged
+natural-language questions, and Recall@k / Precision@k / MRR / nDCG at a
+cutoff. The baseline result that justified the upgrade: substring search
+recalled **7.9%** of relevant notes for natural-language questions; BM25
+recalls **83.1%** ([docs/EVALUATION.md](docs/EVALUATION.md), including
+known limitations and the Phase 2 embedding-benchmarking protocol).
+
+**Research mode** (`GET /api/research`, the *Research* tab on the Search
+page) answers questions like "How many times did I play badminton this
+year?" or "When did I last see Arpit?" with an evidence-first process:
+wide-net retrieval, entity expansion through people/activity/project notes,
+date-phrase filters ("in April" filters, it doesn't match every heading),
+cancelled plans listed but never counted as sessions, and every supporting
+entry linked to its source note. Summaries count only *recorded* entries and
+always carry an incompleteness disclaimer — the app never claims a
+definitive real-world count from an incomplete set (spec §6.4).
+
+Retrieval is configurable: `CHRONICLE_RETRIEVER` (`bm25`, default, or
+`substring` for the Phase 1 baseline) and `CHRONICLE_EMBEDDING_MODEL`
+(reserved for the Phase 2 embedding stack; changing it invalidates the
+index — re-indexing on model change is enforced in code).
+
+```bash
+# run the evaluation (writes eval/reports/report.{json,md})
+cd backend && python -m eval.run
+# …with the regression guard (fails if BM25 drops below the baseline)
+cd backend && python -m eval.run --check
+# end-to-end check: ranked search, research mode, harness, both retrievers
+scripts/smoke_phase3.sh python3
+```
+
 ### Pointing the frontend at a different backend
 
 The frontend talks to the backend exclusively through the REST API. Its origin
@@ -167,7 +203,7 @@ python -m pytest
 
 ## Status
 
-Phase 1 (core diary, #7) and the Phase 2 API work (#9) are merged: the PWA builds on Netlify from `main`, API authentication (scrypt + signed session cookies), the frontend sign-in gate and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in; Khoj/Ollama follow once the VM exists and can be benchmarked (#2). Phase 4 (#4) adds Explore's category/timeline/statistics views, offline capture with synchronisation and conflict handling, the note rename UI, attachment upload and install prompts. Phase 5 (#5) adds the photograph media index: EXIF extraction, the Photos gallery with detail/similar views, date-based retrieval in the journal, text and (optionally, with an embedding model) semantic image search, and Google Takeout import.
+Phase 1 (core diary, #7) and the Phase 2 API work (#9) are merged: the PWA builds on Netlify from `main`, API authentication (scrypt + signed session cookies), the frontend sign-in gate and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in; Khoj/Ollama follow once the VM exists and can be benchmarked (#2). Phase 4 (#4) adds Explore's category/timeline/statistics views, offline capture with synchronisation and conflict handling, the note rename UI, attachment upload and install prompts. Phase 5 (#5) adds the photograph media index: EXIF extraction, the Photos gallery with detail/similar views, date-based retrieval in the journal, text and (optionally, with an embedding model) semantic image search, and Google Takeout import. Phase 3 (#3) delivers the retrieval evaluation harness (golden corpus, judged queries, metrics, regression guard), upgrades search from substring matching to ranked BM25, and adds evidence-based research mode with cancelled-plan separation, date filters and honest recorded-entry counts — semantic embedding benchmarking follows with the Phase 2 VM.
 
 ## Licence
 

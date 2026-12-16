@@ -33,9 +33,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import archive, auth, media
+from . import archive, auth, media, research, retrieval
 from .auth import AuthMiddleware
-from .config import DEFAULT_FOLDERS, archive_root, cors_origins, import_max_bytes, load_settings
+from .config import (
+    DEFAULT_FOLDERS,
+    archive_root,
+    cors_origins,
+    import_max_bytes,
+    load_settings,
+)
 
 FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
@@ -140,6 +146,8 @@ def get_config() -> dict:
         "archive_root": str(_root()),
         "folders": DEFAULT_FOLDERS,
         "settings": load_settings(_root()),
+        # Retrieval configuration (spec §6.2 model configuration; Phase 3).
+        "retrieval": retrieval.status(_root()),
     }
 
 
@@ -475,8 +483,34 @@ async def upload_takeout(file: UploadFile = File(...)) -> dict:
 
 
 @app.get("/api/search")
-def search(q: str) -> list[dict]:
-    return archive.search_notes(_root(), q)
+def search(q: str, limit: int = 50) -> list[dict]:
+    """Ranked note search (spec §10 Phase 3: search refinement).
+
+    Uses the configured retriever — BM25 by default, the Phase 1 substring
+    matcher behind CHRONICLE_RETRIEVER=substring. Hits carry a snippet and
+    a relevance score so the UI can show evidence, not just links.
+    """
+    if not q.strip():
+        return []
+    return retrieval.search(_root(), q, limit=max(1, min(limit, 200)))
+
+
+@app.get("/api/research")
+def research_query(q: str, limit: int = 12) -> dict:
+    """Research mode (spec §6.4): comprehensive, evidence-first answering.
+
+    Wide-net retrieval plus entity expansion and date filters; separates
+    cancelled plans from recorded activities; returns supporting entries
+    with links to the source notes. The summary counts only what was
+    *recorded* and the response always flags that it may be incomplete —
+    never a definitive real-world count.
+    """
+    if not q.strip():
+        raise HTTPException(status_code=400, detail="research query is empty")
+    try:
+        return research.research(_root(), q, limit=max(1, min(limit, 50)))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # Serve the built frontend when it exists (single-process local use).

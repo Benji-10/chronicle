@@ -735,6 +735,94 @@ textarea:focus {
   line-height: 1.45;
 }
 
+/* Search mode tabs (Phase 3: notes vs research) */
+
+.mode-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.mode-tabs button {
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 13.5px;
+}
+
+.mode-tabs button.active {
+  background: var(--selected, #e8e4ff);
+  font-weight: 600;
+}
+
+/* Research mode (spec §6.4–6.5): summary, disclaimer, evidence entries */
+
+.research-result {
+  margin-top: 16px;
+}
+
+.research-summary {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.research-disclaimer {
+  font-size: 12.5px;
+  margin-top: 2px;
+}
+
+.research-entities {
+  font-size: 12.5px;
+}
+
+.research-entries {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.research-entries button {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+}
+
+.research-entries li.cancelled button {
+  opacity: 0.7;
+}
+
+.research-entry-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.research-day {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 1px 8px;
+}
+
+.badge-cancelled {
+  font-size: 11px;
+  font-weight: 600;
+  color: #a33;
+  border: 1px solid #a3353555;
+  border-radius: 6px;
+  padding: 1px 8px;
+}
+
 /* Archive page */
 
 .archive {

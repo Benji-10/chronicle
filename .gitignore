@@ -23,3 +23,6 @@ Thumbs.db
 # Chronicle runtime artifacts (only relevant if the archive lives inside the repo)
 System/Index/
 System/Logs/
+
+# Phase 3 evaluation reports are generated artifacts (python -m eval.run)
+backend/eval/reports/

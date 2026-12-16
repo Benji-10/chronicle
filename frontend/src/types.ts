@@ -27,6 +27,31 @@ export interface SearchHit {
   path: string;
   title: string;
   snippet: string;
+  /** BM25 relevance score (0 for the substring baseline). */
+  score: number;
+}
+
+/** One supporting record in a research answer (spec §6.4–6.5). */
+export interface ResearchEntry {
+  path: string;
+  title: string;
+  day: string | null;
+  excerpt: string;
+  score: number;
+  cancelled: boolean;
+}
+
+export interface ResearchResult {
+  query: string;
+  mode: "aggregate" | "when-last" | "list";
+  summary: string;
+  counted: number;
+  cancelledCount: number;
+  mayBeIncomplete: boolean;
+  disclaimer: string;
+  dateFilter: { from: string; to: string; label: string } | null;
+  entities: string[];
+  entries: ResearchEntry[];
 }
 
 export interface TreeNode {

@@ -1,0 +1,358 @@
+{
+  "notes": [
+    "Graded relevance judgments for the Phase 3 retrieval evaluation",
+    "(spec §6.2–6.4). Grades: 3 directly answers the question, 2 relevant",
+    "supporting evidence, 1 background mention. Recall/precision treat",
+    "grade >= 2 as relevant; nDCG uses all grades. Categories follow the",
+    "query types of spec §6.3 plus the evaluation criteria of §6.2",
+    "(multilingual, short entries, differently worded descriptions,",
+    "multi-date/multi-person) and §6.4 (cancelled plans)."
+  ],
+  "queries": [
+    {
+      "id": "badminton-topic",
+      "category": "simple",
+      "query": "badminton",
+      "relevant": {
+        "Daily/2026/01/2026-01-06.md": 3,
+        "Daily/2026/02/2026-02-03.md": 3,
+        "Daily/2026/02/2026-02-17.md": 3,
+        "Daily/2026/02/2026-02-21.md": 3,
+        "Daily/2026/03/2026-03-14.md": 3,
+        "Daily/2026/04/2026-04-07.md": 3,
+        "Daily/2026/05/2026-05-05.md": 3,
+        "Daily/2026/05/2026-05-21.md": 3,
+        "Daily/2026/05/2026-05-30.md": 3,
+        "Daily/2026/06/2026-06-27.md": 3,
+        "Daily/2026/02/2026-02-24.md": 2,
+        "Daily/2026/03/2026-03-28.md": 2,
+        "Activities/badminton.md": 2,
+        "People/Arpit.md": 1
+      }
+    },
+    {
+      "id": "ramen-dinner",
+      "category": "simple",
+      "query": "ramen dinner",
+      "relevant": {
+        "Daily/2026/01/2026-01-13.md": 3,
+        "Daily/2026/03/2026-03-10.md": 3,
+        "Daily/2026/04/2026-04-18.md": 3,
+        "Daily/2026/06/2026-06-20.md": 3,
+        "Places/Old Harbour Market.md": 1
+      }
+    },
+    {
+      "id": "chess-cafe",
+      "category": "simple",
+      "query": "chess at the café",
+      "relevant": {
+        "Daily/2026/03/2026-03-21.md": 3,
+        "Daily/2026/06/2026-06-06.md": 2,
+        "Activities/chess.md": 2,
+        "People/Quynn.md": 1
+      }
+    },
+    {
+      "id": "quynn-together",
+      "category": "entity",
+      "query": "What have I done with Quynn?",
+      "relevant": {
+        "Daily/2026/01/2026-01-20.md": 3,
+        "Daily/2026/03/2026-03-03.md": 3,
+        "Daily/2026/04/2026-04-02.md": 3,
+        "Daily/2026/04/2026-04-11.md": 3,
+        "Daily/2026/05/2026-05-16.md": 3,
+        "Daily/2026/03/2026-03-21.md": 3,
+        "Daily/2026/06/2026-06-06.md": 3,
+        "Daily/2026/05/2026-05-09.md": 3,
+        "People/Quynn.md": 2
+      }
+    },
+    {
+      "id": "arpit-last",
+      "category": "entity",
+      "query": "When did I last see Arpit?",
+      "relevant": {
+        "Daily/2026/06/2026-06-27.md": 3,
+        "Daily/2026/05/2026-05-30.md": 2,
+        "Daily/2026/05/2026-05-05.md": 2,
+        "Daily/2026/01/2026-01-06.md": 1,
+        "Daily/2026/02/2026-02-03.md": 1,
+        "Daily/2026/02/2026-02-17.md": 1,
+        "Daily/2026/02/2026-02-21.md": 1,
+        "Daily/2026/02/2026-02-24.md": 1,
+        "Daily/2026/03/2026-03-14.md": 1,
+        "Daily/2026/04/2026-04-07.md": 1,
+        "People/Arpit.md": 1
+      }
+    },
+    {
+      "id": "badminton-count",
+      "category": "aggregate",
+      "query": "How many times did I play badminton this year?",
+      "relevant": {
+        "Daily/2026/01/2026-01-06.md": 3,
+        "Daily/2026/02/2026-02-03.md": 3,
+        "Daily/2026/02/2026-02-17.md": 3,
+        "Daily/2026/02/2026-02-21.md": 3,
+        "Daily/2026/03/2026-03-14.md": 3,
+        "Daily/2026/04/2026-04-07.md": 3,
+        "Daily/2026/05/2026-05-05.md": 3,
+        "Daily/2026/05/2026-05-21.md": 3,
+        "Daily/2026/05/2026-05-30.md": 3,
+        "Daily/2026/06/2026-06-27.md": 3,
+        "Daily/2026/02/2026-02-24.md": 1,
+        "Daily/2026/03/2026-03-28.md": 1,
+        "Activities/badminton.md": 2
+      }
+    },
+    {
+      "id": "climbing-count",
+      "category": "aggregate",
+      "query": "How often did I go climbing?",
+      "relevant": {
+        "Daily/2026/01/2026-01-20.md": 3,
+        "Daily/2026/03/2026-03-03.md": 3,
+        "Daily/2026/04/2026-04-02.md": 3,
+        "Daily/2026/04/2026-04-11.md": 3,
+        "Daily/2026/05/2026-05-16.md": 3,
+        "Activities/climbing.md": 2,
+        "People/Quynn.md": 1
+      }
+    },
+    {
+      "id": "ramen-count",
+      "category": "aggregate",
+      "query": "How many ramen dinners did I have?",
+      "relevant": {
+        "Daily/2026/01/2026-01-13.md": 3,
+        "Daily/2026/03/2026-03-10.md": 3,
+        "Daily/2026/04/2026-04-18.md": 3,
+        "Daily/2026/06/2026-06-20.md": 3,
+        "Places/Old Harbour Market.md": 1
+      }
+    },
+    {
+      "id": "smartwatch-thoughts",
+      "category": "semantic",
+      "query": "What were my thoughts about developing a smartwatch?",
+      "relevant": {
+        "Daily/2026/02/2026-02-10.md": 3,
+        "Daily/2026/03/2026-03-17.md": 3,
+        "Daily/2026/04/2026-04-25.md": 3,
+        "Daily/2026/06/2026-06-13.md": 3,
+        "Projects/Smartwatch.md": 3
+      }
+    },
+    {
+      "id": "smartwatch-why-stop",
+      "category": "semantic",
+      "query": "why did I stop working on the smartwatch",
+      "relevant": {
+        "Daily/2026/04/2026-04-25.md": 3,
+        "Daily/2026/03/2026-03-17.md": 2,
+        "Daily/2026/06/2026-06-13.md": 2,
+        "Projects/Smartwatch.md": 2
+      }
+    },
+    {
+      "id": "spontaneous-experiences",
+      "category": "semantic",
+      "query": "interesting spontaneous experiences",
+      "relevant": {
+        "Daily/2026/02/2026-02-14.md": 3,
+        "Daily/2026/05/2026-05-09.md": 3
+      }
+    },
+    {
+      "id": "racket-sessions",
+      "category": "semantic",
+      "query": "how did my racket sessions go",
+      "relevant": {
+        "Daily/2026/01/2026-01-06.md": 3,
+        "Daily/2026/04/2026-04-07.md": 3,
+        "Daily/2026/05/2026-05-05.md": 3,
+        "Daily/2026/02/2026-02-03.md": 2,
+        "Daily/2026/02/2026-02-17.md": 2,
+        "Daily/2026/02/2026-02-21.md": 2,
+        "Daily/2026/03/2026-03-14.md": 2,
+        "Daily/2026/05/2026-05-21.md": 2,
+        "Daily/2026/05/2026-05-30.md": 2,
+        "Daily/2026/06/2026-06-27.md": 2
+      }
+    },
+    {
+      "id": "matches-win-loss",
+      "category": "semantic",
+      "query": "how did my matches go",
+      "relevant": {
+        "Daily/2026/01/2026-01-06.md": 3,
+        "Daily/2026/02/2026-02-03.md": 3,
+        "Daily/2026/02/2026-02-17.md": 3,
+        "Daily/2026/05/2026-05-05.md": 3,
+        "Daily/2026/06/2026-06-27.md": 3,
+        "Daily/2026/02/2026-02-21.md": 2,
+        "Daily/2026/05/2026-05-30.md": 2
+      }
+    },
+    {
+      "id": "maya-museum",
+      "category": "entity",
+      "query": "museum visit with Maya",
+      "relevant": {
+        "Daily/2026/04/2026-04-18.md": 3,
+        "Daily/2026/01/2026-01-13.md": 2,
+        "Daily/2026/03/2026-03-10.md": 2,
+        "Daily/2026/06/2026-06-20.md": 2,
+        "People/Maya.md": 2
+      }
+    },
+    {
+      "id": "quynn-april-climbing",
+      "category": "multi-entity",
+      "query": "climbing with Quynn in April",
+      "relevant": {
+        "Daily/2026/04/2026-04-02.md": 3,
+        "Daily/2026/04/2026-04-11.md": 3,
+        "Daily/2026/01/2026-01-20.md": 2,
+        "Daily/2026/03/2026-03-03.md": 2,
+        "Daily/2026/05/2026-05-16.md": 2,
+        "Activities/climbing.md": 1
+      }
+    },
+    {
+      "id": "badminton-arpit-maya",
+      "category": "multi-entity",
+      "query": "badminton with Arpit and Maya",
+      "relevant": {
+        "Daily/2026/03/2026-03-14.md": 3,
+        "Daily/2026/05/2026-05-21.md": 2,
+        "Daily/2026/01/2026-01-06.md": 2,
+        "Daily/2026/02/2026-02-03.md": 2,
+        "Daily/2026/02/2026-02-17.md": 2,
+        "Daily/2026/02/2026-02-21.md": 2,
+        "Daily/2026/04/2026-04-07.md": 2,
+        "Daily/2026/05/2026-05-05.md": 2,
+        "Daily/2026/05/2026-05-30.md": 2,
+        "Daily/2026/06/2026-06-27.md": 2
+      }
+    },
+    {
+      "id": "chess-short",
+      "category": "short",
+      "query": "chess with Quynn",
+      "relevant": {
+        "Daily/2026/06/2026-06-06.md": 3,
+        "Daily/2026/03/2026-03-21.md": 2,
+        "Activities/chess.md": 2,
+        "People/Quynn.md": 1
+      }
+    },
+    {
+      "id": "fr-badminton",
+      "category": "multilingual",
+      "query": "séance de badminton",
+      "relevant": {
+        "Daily/2026/02/2026-02-21.md": 3,
+        "Daily/2026/01/2026-01-06.md": 2,
+        "Daily/2026/02/2026-02-03.md": 2,
+        "Daily/2026/02/2026-02-17.md": 2,
+        "Daily/2026/03/2026-03-14.md": 2,
+        "Daily/2026/04/2026-04-07.md": 2,
+        "Daily/2026/05/2026-05-05.md": 2,
+        "Daily/2026/05/2026-05-21.md": 2,
+        "Daily/2026/05/2026-05-30.md": 2,
+        "Daily/2026/06/2026-06-27.md": 2,
+        "Daily/2026/02/2026-02-24.md": 1,
+        "Daily/2026/03/2026-03-28.md": 1
+      }
+    },
+    {
+      "id": "climbing-cross-lingual",
+      "category": "multilingual",
+      "query": "climbing sessions",
+      "relevant": {
+        "Daily/2026/01/2026-01-20.md": 3,
+        "Daily/2026/03/2026-03-03.md": 3,
+        "Daily/2026/04/2026-04-02.md": 3,
+        "Daily/2026/05/2026-05-16.md": 3,
+        "Daily/2026/04/2026-04-11.md": 3,
+        "Activities/climbing.md": 2
+      }
+    },
+    {
+      "id": "fr-escalade",
+      "category": "multilingual",
+      "query": "escalade avec Quynn",
+      "relevant": {
+        "Daily/2026/04/2026-04-11.md": 3,
+        "Daily/2026/01/2026-01-20.md": 2,
+        "Daily/2026/03/2026-03-03.md": 2,
+        "Daily/2026/04/2026-04-02.md": 2,
+        "Daily/2026/05/2026-05-16.md": 2
+      }
+    },
+    {
+      "id": "de-badminton",
+      "category": "multilingual",
+      "query": "Badminton gespielt",
+      "relevant": {
+        "Daily/2026/05/2026-05-30.md": 3,
+        "Daily/2026/01/2026-01-06.md": 2,
+        "Daily/2026/02/2026-02-03.md": 2,
+        "Daily/2026/02/2026-02-17.md": 2,
+        "Daily/2026/03/2026-03-14.md": 2,
+        "Daily/2026/04/2026-04-07.md": 2,
+        "Daily/2026/05/2026-05-05.md": 2,
+        "Daily/2026/05/2026-05-21.md": 2,
+        "Daily/2026/06/2026-06-27.md": 2,
+        "Daily/2026/02/2026-02-24.md": 1,
+        "Daily/2026/03/2026-03-28.md": 1
+      }
+    },
+    {
+      "id": "cancelled-badminton",
+      "category": "cancelled",
+      "query": "badminton plans that fell through",
+      "relevant": {
+        "Daily/2026/02/2026-02-24.md": 3,
+        "Daily/2026/03/2026-03-28.md": 3,
+        "Daily/2026/01/2026-01-06.md": 1,
+        "Daily/2026/02/2026-02-03.md": 1,
+        "Daily/2026/02/2026-02-17.md": 1,
+        "Daily/2026/02/2026-02-21.md": 1,
+        "Daily/2026/03/2026-03-14.md": 1,
+        "Daily/2026/04/2026-04-07.md": 1,
+        "Daily/2026/05/2026-05-05.md": 1,
+        "Daily/2026/05/2026-05-21.md": 1,
+        "Daily/2026/05/2026-05-30.md": 1,
+        "Daily/2026/06/2026-06-27.md": 1
+      }
+    },
+    {
+      "id": "quynn-recent-climbing",
+      "category": "entity",
+      "query": "most recent climbing with Quynn",
+      "relevant": {
+        "Daily/2026/05/2026-05-16.md": 3,
+        "Daily/2026/01/2026-01-20.md": 2,
+        "Daily/2026/03/2026-03-03.md": 2,
+        "Daily/2026/04/2026-04-02.md": 2,
+        "Daily/2026/04/2026-04-11.md": 2,
+        "Activities/climbing.md": 1
+      }
+    },
+    {
+      "id": "smartwatch-battery",
+      "category": "semantic",
+      "query": "smartwatch battery idea",
+      "relevant": {
+        "Daily/2026/06/2026-06-13.md": 3,
+        "Daily/2026/02/2026-02-10.md": 2,
+        "Daily/2026/03/2026-03-17.md": 2,
+        "Projects/Smartwatch.md": 2
+      }
+    }
+  ]
+}

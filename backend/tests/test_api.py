@@ -164,6 +164,71 @@ def test_search_endpoint(client: TestClient):
     assert any("ramen" in hit["snippet"].lower() for hit in response.json())
 
 
+def test_search_is_ranked_and_carries_score(client: TestClient):
+    """Phase 3 search refinement: BM25 ranking with evidence scores."""
+    client.post(
+        "/api/notes",
+        json={"path": "Daily/2026/01/2026-01-06.md",
+              "content": "# Tuesday\n\nBadminton with Arpit — a great racket session.\n"},
+    )
+    client.post(
+        "/api/notes",
+        json={"path": "Daily/2026/01/2026-01-13.md",
+              "content": "# Tuesday\n\nRamEN broth mentioned badminton only once.\n"},
+    )
+    response = client.get("/api/search", params={"q": "badminton racket session"})
+    assert response.status_code == 200
+    hits = response.json()
+    assert hits, "expected ranked hits"
+    assert hits[0]["path"] == "Daily/2026/01/2026-01-06.md"
+    assert hits[0]["score"] > 0.0
+    assert {"path", "title", "snippet", "score"} == set(hits[0])
+
+
+def test_search_limit_and_empty_query(client: TestClient):
+    assert client.get("/api/search", params={"q": "  "}).json() == []
+    response = client.get("/api/search", params={"q": "the", "limit": 1})
+    assert len(response.json()) <= 1
+
+
+def test_research_endpoint_counts_recorded_entries(client: TestClient):
+    """Spec §6.4: recorded counts, cancelled plans separated, citations."""
+    client.post(
+        "/api/notes",
+        json={"path": "Daily/2026/05/2026-05-05.md",
+              "content": "# Tuesday\n\nBadminton with Arpit — won.\n"},
+    )
+    client.post(
+        "/api/notes",
+        json={"path": "Daily/2026/05/2026-05-12.md",
+              "content": "# Tuesday\n\nPlanned badminton but cancelled — court flooded.\n"},
+    )
+    response = client.get(
+        "/api/research", params={"q": "How many times did I play badminton?"}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["counted"] == 1
+    assert body["cancelledCount"] == 1
+    assert "1 recorded entries" in body["summary"]
+    assert body["mayBeIncomplete"] is True
+    paths = {entry["path"] for entry in body["entries"]}
+    assert "Daily/2026/05/2026-05-12.md" in paths  # cancelled listed as evidence
+    cancelled = [e for e in body["entries"] if e["cancelled"]]
+    assert [e["path"] for e in cancelled] == ["Daily/2026/05/2026-05-12.md"]
+
+
+def test_research_endpoint_rejects_empty_query(client: TestClient):
+    assert client.get("/api/research", params={"q": " "}).status_code == 400
+
+
+def test_config_reports_retrieval_configuration(client: TestClient):
+    body = client.get("/api/config").json()
+    assert body["retrieval"]["retriever"] == "bm25"
+    assert body["retrieval"]["embeddingModel"] is None
+    assert body["retrieval"]["notes"] >= 0
+
+
 def test_path_escape_rejected(client: TestClient):
     response = client.get("/api/note", params={"path": "../../etc/passwd"})
     assert response.status_code == 400
@@ -202,4 +267,3 @@ def test_cors_configurable_via_environment(
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
-
