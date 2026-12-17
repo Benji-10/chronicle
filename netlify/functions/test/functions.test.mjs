@@ -1,0 +1,1000 @@
+/**
+ * Tests for the Neon-backed notes API (netlify/functions/_lib.mjs) — run with
+ * `node --test test/` from netlify/functions (no dependencies; Node 20+).
+ *
+ * The router is exercised end to end through handleApi against an in-memory
+ * repository, which mirrors the SQL repository's semantics. The auth vectors
+ * were produced by the *Python* implementation's exact crypto
+ * (backend/chronicle/auth.py) to prove byte compatibility: a
+ * CHRONICLE_PASSWORD_HASH generated with `python -m chronicle.auth` and a
+ * session token issued by chronicle.auth.issue_token both verify here.
+ *
+ * The clock is frozen (NOW, 2026-12-17 12:00 UTC) so daily-note paths,
+ * capture timestamps and streak statistics are deterministic.
+ */
+
+import assert from "node:assert/strict";
+import { beforeEach, describe, it } from "node:test";
+
+import {
+  APP_NAME,
+  APP_VERSION,
+  checkScryptHash,
+  handleApi,
+  issueToken,
+  makeSqlRepo,
+  readAuthConfig,
+  verifyToken,
+} from "../_lib.mjs";
+
+// --- Python interop vectors ------------------------------------------------
+// password "correct horse battery staple", salt bytes 00..0f, hashlib.scrypt
+// with chronicle.auth's parameters; token signed by chronicle.auth.issue_token.
+const PASSWORD = "correct horse battery staple";
+const PY_SCRYPT_HASH =
+  "scrypt:32768:8:1:AAECAwQFBgcICQoLDA0ODw:eo40JB24mNWRdcaWU4xBdGepdf_laQaEJfFhiNMVnFg";
+const SECRET = "smoke-secret";
+const PY_TOKEN = "v1.4102444800.usGraLQ2GYq0SQg1MxjfZE2AUb34knFDEPywOSGAYaI";
+const PY_EXPIRED_TOKEN =
+  "v1.1000000000.vWxpRGhgNR-tw3qa_Y43W1guvsn4o820jN7_ujZI_O8";
+
+// Wednesday, 2026-12-17, 12:00 UTC.
+const NOW = Date.UTC(2026, 11, 17, 12, 0, 0) / 1000;
+const TODAY = "2026-12-17";
+
+// ---------------------------------------------------------------------------
+// Harness
+
+function baseAuth(overrides = {}) {
+  return readAuthConfig({
+    CHRONICLE_PASSWORD_HASH: PY_SCRYPT_HASH,
+    CHRONICLE_SESSION_SECRET: SECRET,
+    ...overrides,
+  });
+}
+
+/** In-memory repository with the SQL repository's semantics. */
+function makeRepo() {
+  const notes = new Map();
+  const failures = [];
+  return {
+    notes,
+    async listNotes() {
+      return [...notes.entries()]
+        .map(([path, content]) => ({ path, content }))
+        .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    },
+    async getNote(path) {
+      return notes.has(path) ? { path, content: notes.get(path) } : null;
+    },
+    async insertNote(path, content) {
+      if (notes.has(path)) {
+        const error = new Error(`duplicate key: ${path}`);
+        error.code = "23505";
+        throw error;
+      }
+      notes.set(path, content);
+    },
+    async updateNote(path, content) {
+      if (!notes.has(path)) throw new Error(`missing note: ${path}`);
+      notes.set(path, content);
+    },
+    async renameNote(oldPath, newPath) {
+      const content = notes.get(oldPath);
+      if (content === undefined) throw new Error(`missing note: ${oldPath}`);
+      notes.delete(oldPath);
+      notes.set(newPath, content);
+    },
+    async countRecentFailures(ip, windowSeconds) {
+      const cutoff = Date.now() - windowSeconds * 1000;
+      return failures.filter((f) => f.ip === ip && f.at >= cutoff).length;
+    },
+    async recordLoginFailure(ip) {
+      failures.push({ ip, at: Date.now() });
+    },
+    async clearLoginFailures(ip) {
+      for (let i = failures.length - 1; i >= 0; i -= 1) {
+        if (failures[i].ip === ip) failures.splice(i, 1);
+      }
+    },
+  };
+}
+
+function makeReq(method, path, options = {}) {
+  const headers = {};
+  if (options.body !== undefined) headers["content-type"] = "application/json";
+  if (options.cookie) headers.cookie = options.cookie;
+  if (options.ip) headers["x-nf-client-connection-ip"] = options.ip;
+  if (options.origin) headers.origin = options.origin;
+  return new Request(`https://chronicle.test${path}`, {
+    method,
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+  });
+}
+
+function makeCaller(repo, auth = baseAuth()) {
+  return async function call(method, path, options = {}) {
+    const res = await handleApi(makeReq(method, path, options), {
+      repo,
+      auth,
+      now: NOW,
+      context: { ip: "203.0.113.1" },
+    });
+    const text = await res.text();
+    let body = null;
+    try {
+      body = text ? JSON.parse(text) : null;
+    } catch {
+      body = null;
+    }
+    return { status: res.status, headers: res.headers, body };
+  };
+}
+
+async function signIn(call) {
+  const res = await call("POST", "/api/auth/login", {
+    body: { password: PASSWORD },
+  });
+  assert.equal(res.status, 200);
+  const cookie = res.headers.get("set-cookie");
+  assert.ok(cookie, "login must set the session cookie");
+  return cookie.split(";")[0];
+}
+
+// ---------------------------------------------------------------------------
+// Auth interop with the Python backend
+
+describe("auth interop with the Python backend", () => {
+  it("verifies a scrypt hash produced by python -m chronicle.auth", () => {
+    assert.equal(checkScryptHash(PASSWORD, PY_SCRYPT_HASH), true);
+    assert.equal(checkScryptHash("wrong password", PY_SCRYPT_HASH), false);
+  });
+
+  it("verifies a token issued by chronicle.auth.issue_token", () => {
+    assert.equal(verifyToken(PY_TOKEN, SECRET, NOW), true);
+  });
+
+  it("rejects expired, tampered and wrong-secret tokens", () => {
+    assert.equal(verifyToken(PY_EXPIRED_TOKEN, SECRET, NOW), false);
+    assert.equal(verifyToken(PY_TOKEN, "another-secret", NOW), false);
+    assert.equal(verifyToken("v1.4102444800.usGraLQ2GYq0SQg1Mxjf", SECRET, NOW), false);
+    assert.equal(verifyToken("", SECRET, NOW), false);
+  });
+
+  it("issues tokens the same construction would accept", () => {
+    const token = issueToken(SECRET, 30, NOW);
+    assert.equal(verifyToken(token, SECRET, NOW), true);
+    assert.equal(verifyToken(token, SECRET, NOW + 31 * 86400), false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Router and auth gate
+
+describe("API router and auth gate", () => {
+  let repo;
+  let call;
+  let cookie;
+
+  beforeEach(async () => {
+    repo = makeRepo();
+    call = makeCaller(repo);
+    cookie = await signIn(call);
+  });
+
+  it("health stays public and answers the probe shape", async () => {
+    const res = await call("GET", "/api/health");
+    assert.equal(res.status, 200);
+    assert.equal(res.body.status, "ok");
+    assert.equal(res.body.app, APP_NAME);
+    assert.equal(typeof res.body.version, "string");
+    assert.equal(res.body.version, APP_VERSION);
+  });
+
+  it("session probe reports the gate before login", async () => {
+    const res = await call("GET", "/api/auth/session");
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, { auth_required: true, authenticated: false });
+  });
+
+  it("accepts a Python-issued session cookie end to end", async () => {
+    const res = await call("GET", "/api/auth/session", {
+      cookie: `chronicle_session=${PY_TOKEN}`,
+    });
+    assert.equal(res.body.authenticated, true);
+
+    const notes = await call("GET", "/api/notes", {
+      cookie: `chronicle_session=${PY_TOKEN}`,
+    });
+    assert.equal(notes.status, 200);
+  });
+
+  it("locks data endpoints behind the session", async () => {
+    for (const [method, path] of [
+      ["GET", "/api/notes"],
+      ["GET", "/api/notes/tree"],
+      ["GET", "/api/note?path=x.md"],
+      ["PUT", "/api/note"],
+      ["GET", "/api/daily?date=2026-12-17"],
+      ["POST", "/api/quick-capture"],
+      ["GET", "/api/backlinks?path=x.md"],
+      ["GET", "/api/broken-links"],
+      ["GET", "/api/related?path=x.md"],
+      ["GET", "/api/stats"],
+      ["GET", "/api/search?q=x"],
+    ]) {
+      const res = await call(method, path);
+      assert.equal(res.status, 401, `${method} ${path}`);
+      assert.equal(res.body.detail, "authentication required");
+    }
+  });
+
+  it("rejects a tampered cookie and a wrong-secret token", async () => {
+    for (const token of [
+      "v1.4102444800.usGraLQ2GYq0SQg1Mxjf",
+      issueToken("not-the-secret", 30, NOW),
+      PY_EXPIRED_TOKEN,
+    ]) {
+      const res = await call("GET", "/api/notes", {
+        cookie: `chronicle_session=${token}`,
+      });
+      assert.equal(res.status, 401);
+    }
+  });
+
+  it("answers unknown routes with 404 and wrong methods with 405", async () => {
+    assert.equal((await call("GET", "/api/does-not-exist", { cookie })).status, 404);
+    assert.deepEqual((await call("GET", "/api/does-not-exist", { cookie })).body, {
+      detail: "Not Found",
+    });
+    assert.equal((await call("DELETE", "/api/notes", { cookie })).status, 405);
+    assert.equal((await call("GET", "/api/auth/login", { cookie })).status, 405);
+  });
+
+  it("short-circuits OPTIONS with 204", async () => {
+    const res = await call("OPTIONS", "/api/notes");
+    assert.equal(res.status, 204);
+  });
+
+  it("answers Python-backend-only endpoints with an honest 501", async () => {
+    for (const path of [
+      "/api/photos",
+      "/api/photos/status",
+      "/api/photos/similar?path=x",
+      "/api/photo?path=x",
+      "/api/attachment?path=x.png",
+      "/api/research?q=x",
+    ]) {
+      const res = await call("GET", path, { cookie });
+      assert.equal(res.status, 501, path);
+      assert.match(res.body.detail, /full Chronicle backend/);
+    }
+    assert.equal((await call("POST", "/api/attachments", { cookie, body: {} })).status, 501);
+  });
+
+  it("sends CORS headers only for allow-listed origins", async () => {
+    const corsAuth = baseAuth({ CHRONICLE_CORS_ORIGINS: "https://app.example" });
+    const allowed = makeCaller(repo, corsAuth);
+    const preflight = await allowed("OPTIONS", "/api/notes", {
+      origin: "https://app.example",
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(
+      preflight.headers.get("access-control-allow-origin"),
+      "https://app.example",
+    );
+
+    const denied = await allowed("GET", "/api/health", {
+      origin: "https://evil.example",
+    });
+    assert.equal(denied.status, 200);
+    assert.equal(denied.headers.get("access-control-allow-origin"), null);
+  });
+
+  it("routes the direct function path too (netlify dev)", async () => {
+    const res = await call("GET", "/.netlify/functions/api/notes", { cookie });
+    assert.equal(res.status, 200);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Login, cookies, throttling, fail-closed
+
+describe("login flow", () => {
+  let repo;
+  let call;
+
+  beforeEach(() => {
+    repo = makeRepo();
+    call = makeCaller(repo);
+  });
+
+  it("rejects a wrong password with 401", async () => {
+    const res = await call("POST", "/api/auth/login", {
+      body: { password: "wrong" },
+    });
+    assert.equal(res.status, 401);
+    assert.equal(res.body.detail, "incorrect password");
+  });
+
+  it("rejects a non-JSON or missing body with 400", async () => {
+    // no body at all
+    const noBody = await call("POST", "/api/auth/login");
+    assert.equal(noBody.status, 400);
+    assert.equal(noBody.body.detail, "invalid JSON body");
+
+    // syntactically broken JSON
+    const broken = new Request("https://chronicle.test/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{not json",
+    });
+    const res = await handleApi(broken, { repo, auth: baseAuth(), now: NOW });
+    assert.equal(res.status, 400);
+
+    // a well-formed body without a password is a failed login, not a 500
+    const noPassword = await call("POST", "/api/auth/login", { body: {} });
+    assert.equal(noPassword.status, 401);
+    assert.equal(noPassword.body.detail, "incorrect password");
+  });
+
+  it("logs in with a Python-issued scrypt hash and sets the cookie", async () => {
+    const res = await call("POST", "/api/auth/login", {
+      body: { password: PASSWORD },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.auth_required, true);
+    assert.equal(res.body.authenticated, true);
+    assert.match(res.body.expires_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+
+    const cookie = res.headers.get("set-cookie") ?? "";
+    assert.match(cookie, /^chronicle_session=v1\./);
+    assert.match(cookie, /Path=\/api/);
+    assert.match(cookie, /Max-Age=2592000/);
+    assert.match(cookie, /HttpOnly/);
+    assert.match(cookie, /SameSite=None/);
+    assert.match(cookie, /Secure/);
+  });
+
+  it("honours CHRONICLE_SESSION_DAYS", async () => {
+    const weekAuth = baseAuth({ CHRONICLE_SESSION_DAYS: "7" });
+    const res = await makeCaller(repo, weekAuth)("POST", "/api/auth/login", {
+      body: { password: PASSWORD },
+    });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("set-cookie") ?? "", /Max-Age=604800/);
+  });
+
+  it("throttles after 10 failures, per IP, and clears on success", async () => {
+    // 9 failures, then a successful login: the counter resets for that IP
+    for (let i = 0; i < 9; i += 1) {
+      const res = await call("POST", "/api/auth/login", {
+        body: { password: "wrong" },
+        ip: "203.0.113.9",
+      });
+      assert.equal(res.status, 401, `attempt ${i}`);
+    }
+    const recovered = await call("POST", "/api/auth/login", {
+      body: { password: PASSWORD },
+      ip: "203.0.113.9",
+    });
+    assert.equal(recovered.status, 200); // clears 203.0.113.9's failures
+
+    // 10 failures in a row: the 11th attempt is blocked before the password
+    // check — even the correct password gets 429 (as in auth.py)
+    for (let i = 0; i < 10; i += 1) {
+      const res = await call("POST", "/api/auth/login", {
+        body: { password: "wrong" },
+        ip: "203.0.113.9",
+      });
+      assert.equal(res.status, 401, `attempt ${i}`);
+    }
+    const throttled = await call("POST", "/api/auth/login", {
+      body: { password: PASSWORD },
+      ip: "203.0.113.9",
+    });
+    assert.equal(throttled.status, 429);
+    assert.equal(throttled.headers.get("retry-after"), "900");
+
+    // per-IP: another client is unaffected
+    const other = await call("POST", "/api/auth/login", {
+      body: { password: PASSWORD },
+      ip: "198.51.100.7",
+    });
+    assert.equal(other.status, 200);
+  });
+
+  it("logout clears the cookie", async () => {
+    const cookie = await signIn(call);
+    const res = await call("POST", "/api/auth/logout", { cookie });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, { authenticated: false });
+    const cleared = res.headers.get("set-cookie") ?? "";
+    assert.match(cleared, /^chronicle_session=;/);
+    assert.match(cleared, /Max-Age=0/);
+  });
+
+  it("fails closed when no password is configured (public URL)", async () => {
+    const openCall = makeCaller(repo, readAuthConfig({}));
+    const locked = await openCall("GET", "/api/notes");
+    assert.equal(locked.status, 401);
+    assert.match(locked.body.detail, /authentication is not configured/);
+
+    const probe = await openCall("GET", "/api/auth/session");
+    assert.deepEqual(probe.body, { auth_required: true, authenticated: false });
+
+    const login = await openCall("POST", "/api/auth/login", {
+      body: { password: "anything" },
+    });
+    assert.equal(login.status, 503);
+
+    const health = await openCall("GET", "/api/health");
+    assert.equal(health.status, 200);
+  });
+
+  it("fails closed with 503 when no database is configured", async () => {
+    // with a repository: everything works
+    const cookie = await signIn(call);
+    assert.equal((await call("GET", "/api/notes", { cookie })).status, 200);
+
+    // without one (DATABASE_URL missing): every data endpoint says so —
+    // login too, because the throttle counter lives in the database
+    const noDb = makeCaller(null);
+    const data = await noDb("GET", "/api/notes", { cookie });
+    assert.equal(data.status, 503);
+    assert.match(data.body.detail, /database is not configured/);
+
+    const login = await noDb("POST", "/api/auth/login", {
+      body: { password: PASSWORD },
+    });
+    assert.equal(login.status, 503);
+    assert.match(login.body.detail, /database is not configured/);
+
+    // the health probe stays honest either way
+    assert.equal((await noDb("GET", "/api/health")).status, 200);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Notes CRUD, conflicts, tree
+
+describe("notes", () => {
+  let repo;
+  let call;
+  let cookie;
+
+  beforeEach(async () => {
+    repo = makeRepo();
+    call = makeCaller(repo);
+    cookie = await signIn(call);
+  });
+
+  it("creates a note with generated frontmatter and lists it", async () => {
+    const created = await call("POST", "/api/notes", {
+      cookie,
+      body: { path: "People/Arpit.md", content: "# Arpit\n\nBadminton friend.", meta: null },
+    });
+    assert.equal(created.status, 200);
+    assert.equal(created.body.path, "People/Arpit.md");
+    assert.equal(created.body.id, "arpit");
+
+    const list = await call("GET", "/api/notes", { cookie });
+    assert.equal(list.status, 200);
+    assert.equal(list.body.length, 1);
+    const info = list.body[0];
+    assert.equal(info.title, "Arpit"); // heading wins over the stem
+    assert.equal(info.type, "people"); // first folder segment, lowercased
+    assert.match(info.created, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
+    assert.match(info.updated, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
+    assert.deepEqual(info.tags, []);
+    assert.deepEqual(info.aliases, []);
+  });
+
+  it("merges caller meta over the defaults, like create_note", async () => {
+    await call("POST", "/api/notes", {
+      cookie,
+      body: {
+        path: "People/Nadia.md",
+        content: "",
+        meta: { aliases: ["Nads"], tags: ["friend"] },
+      },
+    });
+    const detail = await call("GET", "/api/note?path=" + encodeURIComponent("People/Nadia.md"), { cookie });
+    // array meta round-trips through the block-list form, like yaml.safe_dump
+    assert.deepEqual(detail.body.meta.aliases, ["Nads"]);
+    assert.deepEqual(detail.body.meta.tags, ["friend"]);
+    // alias drives the title when no heading exists
+    const list = await call("GET", "/api/notes", { cookie });
+    assert.equal(list.body[0].title, "Nads");
+    assert.deepEqual(list.body[0].aliases, ["Nads"]);
+  });
+
+  it("refuses duplicates with 409, escapes with 400, non-md with 400", async () => {
+    await call("POST", "/api/notes", { cookie, body: { path: "Inbox/Try.md", content: "first" } });
+    const dup = await call("POST", "/api/notes", { cookie, body: { path: "Inbox/Try.md", content: "second" } });
+    assert.equal(dup.status, 409);
+    assert.equal(dup.body.detail, "note already exists: Inbox/Try.md");
+
+    const escape = await call("POST", "/api/notes", {
+      cookie,
+      body: { path: "../outside.md", content: "x" },
+    });
+    assert.equal(escape.status, 400);
+    assert.equal(escape.body.detail, "path escapes the archive: '../outside.md'");
+
+    const suffix = await call("POST", "/api/notes", {
+      cookie,
+      body: { path: "Inbox/Try.txt", content: "x" },
+    });
+    assert.equal(suffix.status, 400);
+    assert.equal(suffix.body.detail, "only .md notes are supported");
+  });
+
+  it("reads a note with metadata, 404s a missing one", async () => {
+    repo.notes.set(
+      "People/Arpit.md",
+      "---\ntype: person\naliases: Arp, Bhai\ntags:\n- badminton\n- friend\n---\n\n# Arpit\n\nMet at badminton.\n",
+    );
+    const res = await call("GET", "/api/note?path=" + encodeURIComponent("People/Arpit.md"), { cookie });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.path, "People/Arpit.md");
+    assert.equal(res.body.title, "Arpit");
+    assert.equal(res.body.meta.type, "person");
+    assert.equal(res.body.meta.aliases, "Arp, Bhai");
+    assert.deepEqual(res.body.meta.tags, ["badminton", "friend"]);
+    assert.deepEqual(res.body.backlinks, []);
+
+    const missing = await call("GET", "/api/note?path=" + encodeURIComponent("People/Nobody.md"), { cookie });
+    assert.equal(missing.status, 404);
+    assert.equal(missing.body.detail, "note not found: People/Nobody.md");
+  });
+
+  it("saves with optimistic concurrency and patches only the updated line", async () => {
+    await call("POST", "/api/notes", { cookie, body: { path: "Inbox/Draft.md", content: "v1" } });
+    const before = await call("GET", "/api/note?path=" + encodeURIComponent("Inbox/Draft.md"), { cookie });
+    // the editor sends the full text — frontmatter included
+    const edited = before.body.content.replace("v1", "# Draft\n\nv2");
+
+    const stale = await call("PUT", "/api/note", {
+      cookie,
+      body: {
+        path: "Inbox/Draft.md",
+        content: edited,
+        expected_updated: "1999-01-01T00:00:00",
+      },
+    });
+    assert.equal(stale.status, 409);
+    assert.equal(
+      stale.body.detail,
+      "note was changed elsewhere while you were editing: Inbox/Draft.md",
+    );
+
+    const saved = await call("PUT", "/api/note", {
+      cookie,
+      body: {
+        path: "Inbox/Draft.md",
+        content: edited,
+        expected_updated: before.body.meta.updated,
+      },
+    });
+    assert.equal(saved.status, 200);
+    assert.match(saved.body.updated, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
+
+    const after = await call("GET", "/api/note?path=" + encodeURIComponent("Inbox/Draft.md"), { cookie });
+    // the created frontmatter survives; only the updated line is managed
+    assert.match(
+      after.body.content,
+      /^---\nid: draft\ntype: inbox\ncreated: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\nupdated: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\n---\n\n# Draft\n\nv2\n$/,
+    );
+    assert.ok(after.body.content.includes(`updated: ${saved.body.updated}`));
+
+    // expected_updated: null forces the save (first write / explicit choice)
+    const forced = await call("PUT", "/api/note", {
+      cookie,
+      body: { path: "Inbox/Draft.md", content: edited.replace("v2", "v3"), expected_updated: null },
+    });
+    assert.equal(forced.status, 200);
+    assert.ok(
+      (await call("GET", "/api/note?path=" + encodeURIComponent("Inbox/Draft.md"), { cookie }))
+        .body.content.includes("v3"),
+    );
+
+    const missing = await call("PUT", "/api/note", {
+      cookie,
+      body: { path: "Inbox/Missing.md", content: "x", expected_updated: null },
+    });
+    assert.equal(missing.status, 404);
+  });
+
+  it("serves the folder tree", async () => {
+    repo.notes.set("People/Arpit.md", "# Arpit\n");
+    repo.notes.set("People/Nadia.md", "# Nadia\n");
+    repo.notes.set("Projects/Ramen Tour.md", "# Ramen Tour\n");
+    const tree = await call("GET", "/api/notes/tree", { cookie });
+    assert.equal(tree.status, 200);
+    assert.deepEqual(Object.keys(tree.body.children).sort(), ["People", "Projects"]);
+    assert.equal(tree.body.children.People.notes.length, 2);
+    assert.equal(tree.body.children.People.path, "People");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Daily notes and quick capture
+
+describe("daily notes and quick capture", () => {
+  let repo;
+  let call;
+  let cookie;
+
+  beforeEach(async () => {
+    repo = makeRepo();
+    call = makeCaller(repo);
+    cookie = await signIn(call);
+  });
+
+  it("creates the daily note from the template, and reuses it", async () => {
+    const res = await call("GET", "/api/daily?date=2026-03-14", { cookie });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.path, "Daily/2026/03/2026-03-14.md");
+    assert.equal(res.body.title, "Saturday, 14 March 2026");
+    assert.equal(res.body.meta.type, "daily");
+    // YAML parses the compact id as an integer — same as PyYAML on the
+    // Python side; noteInfo stringifies it for the API.
+    assert.equal(String(res.body.meta.id), "20260314");
+    assert.equal(res.body.meta.date, "2026-03-14");
+    assert.match(res.body.content, /# Saturday, 14 March 2026\n\n$/);
+
+    const again = await call("GET", "/api/daily?date=2026-03-14", { cookie });
+    assert.equal(again.body.content, res.body.content); // not duplicated
+  });
+
+  it("treats a missing or empty date as today (server clock)", async () => {
+    const none = await call("GET", "/api/daily", { cookie });
+    assert.equal(none.status, 200);
+    assert.equal(none.body.path, `Daily/2026/12/${TODAY}.md`);
+
+    const empty = await call("GET", "/api/daily?date=", { cookie });
+    assert.equal(empty.status, 200);
+    assert.equal(empty.body.path, `Daily/2026/12/${TODAY}.md`);
+  });
+
+  it("rejects an invalid date with 400", async () => {
+    const res = await call("GET", "/api/daily?date=banana", { cookie });
+    assert.equal(res.status, 400);
+    assert.equal(res.body.detail, "invalid date: banana");
+  });
+
+  it("appends quick captures to the client's day, honouring client time", async () => {
+    const first = await call("POST", "/api/quick-capture", {
+      cookie,
+      body: {
+        text: "Played badminton with Arpit",
+        destination: null,
+        client_date: "2026-12-16",
+        client_time: "18:30",
+      },
+    });
+    assert.equal(first.status, 200);
+    assert.equal(first.body.path, "Daily/2026/12/2026-12-16.md");
+    assert.equal(first.body.appended, "Played badminton with Arpit");
+
+    const second = await call("POST", "/api/quick-capture", {
+      cookie,
+      body: {
+        text: "Late-night ramen",
+        destination: null,
+        client_date: "2026-12-16",
+        client_time: "23:59",
+      },
+    });
+    assert.equal(second.status, 200);
+
+    const daily = await call(
+      "GET",
+      "/api/note?path=" + encodeURIComponent("Daily/2026/12/2026-12-16.md"),
+      { cookie },
+    );
+    assert.ok(daily.body.content.includes("- 18:30 — Played badminton with Arpit\n"));
+    assert.ok(daily.body.content.includes("- 23:59 — Late-night ramen\n"));
+  });
+
+  it("falls back to the server clock for missing or invalid client values", async () => {
+    const res = await call("POST", "/api/quick-capture", {
+      cookie,
+      body: { text: "no client values", destination: null, client_date: null, client_time: null },
+    });
+    assert.equal(res.body.path, `Daily/2026/12/${TODAY}.md`);
+
+    const invalid = await call("POST", "/api/quick-capture", {
+      cookie,
+      body: { text: "broken clock", destination: null, client_date: "2026-13-99", client_time: "99:99" },
+    });
+    assert.equal(invalid.status, 200);
+    const daily = await call(
+      "GET",
+      "/api/note?path=" + encodeURIComponent(`Daily/2026/12/${TODAY}.md`),
+      { cookie },
+    );
+    // frozen clock: the fallback stamp is 12:00
+    assert.ok(daily.body.content.includes("- 12:00 — broken clock\n"));
+  });
+
+  it("captures into an explicit destination, 404s a missing one", async () => {
+    repo.notes.set("Inbox/Quick Entries.md", "---\ntype: index\n---\n\n# Quick Entries\n");
+    const res = await call("POST", "/api/quick-capture", {
+      cookie,
+      body: {
+        text: "idea: export to Obsidian",
+        destination: "Inbox/Quick Entries.md",
+        client_date: null,
+        client_time: null,
+      },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.path, "Inbox/Quick Entries.md");
+    const note = await call(
+      "GET",
+      "/api/note?path=" + encodeURIComponent("Inbox/Quick Entries.md"),
+      { cookie },
+    );
+    assert.match(note.body.content, /- 12:00 — idea: export to Obsidian\n/);
+    assert.match(note.body.content, /updated: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+
+    const missing = await call("POST", "/api/quick-capture", {
+      cookie,
+      body: { text: "hi", destination: "Inbox/Missing.md", client_date: null, client_time: null },
+    });
+    assert.equal(missing.status, 404);
+    assert.equal(missing.body.detail, "destination note not found: Inbox/Missing.md");
+  });
+
+  it("rejects empty capture text with 400", async () => {
+    const res = await call("POST", "/api/quick-capture", {
+      cookie,
+      body: { text: "   ", destination: null, client_date: null, client_time: null },
+    });
+    assert.equal(res.status, 400);
+    assert.equal(res.body.detail, "quick capture text is empty");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Wikilinks: backlinks, broken links, related, rename
+
+describe("wikilinks and rename", () => {
+  let repo;
+  let call;
+  let cookie;
+
+  beforeEach(async () => {
+    repo = makeRepo();
+    call = makeCaller(repo);
+    cookie = await signIn(call);
+    repo.notes.set(
+      "People/Arpit.md",
+      "---\ntype: person\naliases:\n- Arp\n---\n\n# Arpit\n\nBadminton friend.\n",
+    );
+    repo.notes.set(
+      "Projects/Ramen Tour.md",
+      "# Ramen Tour\n\nDinner with [[Arpit|my friend]] and [[Nonexistent Note]].\n",
+    );
+    repo.notes.set("People/Nadia.md", "Nadia also knows [[Arpit]].\n");
+  });
+
+  it("serves backlinks with snippets, in archive order", async () => {
+    const res = await call(
+      "GET",
+      "/api/backlinks?path=" + encodeURIComponent("People/Arpit.md"),
+      { cookie },
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.body.length, 2);
+    assert.equal(res.body[0].path, "People/Nadia.md");
+    assert.equal(res.body[0].title, "Nadia");
+    assert.equal(res.body[1].path, "Projects/Ramen Tour.md");
+    assert.equal(res.body[1].title, "Ramen Tour");
+    assert.match(res.body[1].contexts[0], /Dinner with/);
+
+    const missing = await call(
+      "GET",
+      "/api/backlinks?path=" + encodeURIComponent("People/Nobody.md"),
+      { cookie },
+    );
+    assert.equal(missing.status, 404);
+  });
+
+  it("reports broken links, including ambiguous bare names", async () => {
+    repo.notes.set("Places/Ram A.md", "# Ram A\n");
+    repo.notes.set("Projects/Ram B.md", "# Ram B\n[[Ram]]\n");
+    const res = await call("GET", "/api/broken-links", { cookie });
+    const targets = res.body.map((b) => b.target);
+    assert.ok(targets.includes("Nonexistent Note"));
+    assert.ok(targets.includes("Ram")); // ambiguous bare name stays broken
+    for (const link of res.body) {
+      assert.equal(typeof link.source, "string");
+    }
+  });
+
+  it("serves outgoing and related notes", async () => {
+    const res = await call(
+      "GET",
+      "/api/related?path=" + encodeURIComponent("Projects/Ramen Tour.md"),
+      { cookie },
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.body.outgoing.length, 1); // [[Arpit|alias]] dedupes to the resolved note
+    assert.deepEqual(res.body.outgoing[0], { path: "People/Arpit.md", title: "Arpit" });
+    // Nadia links to the same target Arpit does → co-reference
+    assert.deepEqual(res.body.related, [
+      { path: "People/Nadia.md", title: "Nadia", shared: 1 },
+    ]);
+  });
+
+  it("renames, rewrites links (bare and aliased) and reports the count", async () => {
+    const res = await call("POST", "/api/notes/rename", {
+      cookie,
+      body: { old_path: "People/Arpit.md", new_path: "People/Arpit S.md" },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.path, "People/Arpit S.md");
+    assert.equal(res.body.notes_with_updated_links, 2);
+
+    const nadia = await call("GET", "/api/note?path=" + encodeURIComponent("People/Nadia.md"), { cookie });
+    assert.ok(nadia.body.content.includes("[[Arpit S]]"));
+
+    const ramen = await call(
+      "GET",
+      "/api/note?path=" + encodeURIComponent("Projects/Ramen Tour.md"),
+      { cookie },
+    );
+    assert.ok(ramen.body.content.includes("[[Arpit S|my friend]]"));
+
+    const old = await call("GET", "/api/note?path=" + encodeURIComponent("People/Arpit.md"), { cookie });
+    assert.equal(old.status, 404);
+
+    const backlinks = await call(
+      "GET",
+      "/api/backlinks?path=" + encodeURIComponent("People/Arpit S.md"),
+      { cookie },
+    );
+    assert.equal(backlinks.body.length, 2);
+  });
+
+  it("refuses renaming onto an existing note", async () => {
+    const res = await call("POST", "/api/notes/rename", {
+      cookie,
+      body: { old_path: "People/Arpit.md", new_path: "People/Nadia.md" },
+    });
+    assert.equal(res.status, 409);
+    assert.equal(res.body.detail, "destination already exists: People/Nadia.md");
+  });
+
+  it("404s renaming a missing note", async () => {
+    const res = await call("POST", "/api/notes/rename", {
+      cookie,
+      body: { old_path: "People/Ghost.md", new_path: "People/Ghost 2.md" },
+    });
+    assert.equal(res.status, 404);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Statistics and search
+
+describe("stats and search", () => {
+  let repo;
+  let call;
+  let cookie;
+
+  beforeEach(async () => {
+    repo = makeRepo();
+    call = makeCaller(repo);
+    cookie = await signIn(call);
+    // yesterday + today (frozen clock) daily notes, one person, one project
+    await call("POST", "/api/quick-capture", {
+      cookie,
+      body: {
+        text: "Played badminton with Arpit",
+        destination: null,
+        client_date: "2026-12-16",
+        client_time: "18:30",
+      },
+    });
+    await call("POST", "/api/quick-capture", {
+      cookie,
+      body: { text: "Server-day capture", destination: null, client_date: null, client_time: null },
+    });
+    await call("POST", "/api/notes", {
+      cookie,
+      body: { path: "People/Arpit.md", content: "# Arpit\n\nBadminton friend." },
+    });
+    await call("POST", "/api/notes", {
+      cookie,
+      body: {
+        path: "Projects/Ramen Tour.md",
+        content: "# Ramen Tour\n\nDinner with [[Arpit|my friend]] and [[Nonexistent Note]].\n",
+      },
+    });
+    await call("POST", "/api/notes", {
+      cookie,
+      body: { path: "People/Nadia.md", content: "Nadia also knows [[Arpit]].\n" },
+    });
+  });
+
+  it("serves Explore statistics", async () => {
+    const res = await call("GET", "/api/stats", { cookie });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.notes, 5);
+    assert.equal(res.body.by_type.daily, 2);
+    assert.equal(res.body.by_type.people, 2);
+    assert.equal(res.body.by_type.projects, 1);
+    assert.equal(res.body.daily_count, 2);
+    assert.equal(res.body.first_day, "2026-12-16");
+    assert.equal(res.body.last_day, "2026-12-17");
+    assert.equal(res.body.current_streak, 2); // yesterday + today (frozen clock)
+    assert.equal(res.body.longest_streak, 2);
+    assert.ok(res.body.words > 0);
+    assert.equal(res.body.mentions["People/Arpit.md"], 2);
+    assert.deepEqual(res.body.top_linked[0], {
+      target: "People/Arpit",
+      path: "People/Arpit.md",
+      title: "Arpit",
+      count: 2,
+    });
+  });
+
+  it("searches with the Phase 1 substring baseline", async () => {
+    const res = await call("GET", "/api/search?q=badminton", { cookie });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.length, 2);
+    assert.equal(res.body[0].path, "Daily/2026/12/2026-12-16.md"); // archive order
+    assert.ok(res.body[0].snippet.toLowerCase().includes("badminton"));
+    assert.equal(res.body[0].score, 0);
+    assert.equal(res.body[0].title, "Wednesday, 16 December 2026");
+
+    const miss = await call("GET", "/api/search?q=zzz-not-present", { cookie });
+    assert.deepEqual(miss.body, []);
+
+    const empty = await call("GET", "/api/search?q=", { cookie });
+    assert.deepEqual(empty.body, []);
+
+    const limited = await call("GET", "/api/search?q=arpi&limit=1", { cookie });
+    assert.equal(limited.body.length, 1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Repository schema bootstrap (auto-DDL on first use)
+
+describe("repository schema bootstrap", () => {
+  it("creates the schema and seeds the Inbox notes once, then stops", async () => {
+    const statements = [];
+    const db = {
+      async query(text, params = []) {
+        statements.push({ text, params });
+        return { rows: [] };
+      },
+    };
+    const repo = makeSqlRepo(db);
+    await repo.getNote("Inbox/Quick Entries.md");
+
+    const flat = statements.map((s) => s.text).join("\n;\n");
+    assert.match(flat, /create table if not exists notes/);
+    assert.match(flat, /create table if not exists login_failures/);
+    assert.match(flat, /create index if not exists/);
+    assert.match(flat, /on conflict \(user_id, path\) do nothing/);
+    assert.ok(
+      statements.some((s) => s.params.includes("Inbox/Quick Entries.md")),
+      "seeds the Quick Entries index note",
+    );
+    assert.ok(
+      statements.some((s) => s.params.includes("Inbox/Retrospective Memories.md")),
+      "seeds the Retrospective Memories index note",
+    );
+
+    const afterBootstrap = statements.length;
+    await repo.getNote("Daily/2026/12/2026-12-17.md");
+    assert.equal(statements.length, afterBootstrap + 1); // no re-bootstrap
+  });
+});

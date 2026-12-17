@@ -10,7 +10,7 @@ Three commitments shape the design:
 - **Human-readable storage** — everything is ordinary, Obsidian-compatible Markdown, so the archive remains usable — and portable, and exportable — even if Chronicle itself disappears.
 - **Zero monetary cost** — free, open-source components only: React + TypeScript, FastAPI, SQLite, self-hosted Khoj, Ollama, Netlify free tier, Oracle Cloud Always Free. No paid APIs, subscriptions or hosted infrastructure.
 
-The long-term objective is a searchable, interconnected record of a life: queryable in natural language, with answers that cite the original notes they came from, from your phone or your laptop.
+The long-term objective is a searchable, interconnected record of a life: queryable in natural language, with answers that cite the original notes they come from, from your phone or your laptop.
 
 > The user writes naturally. The application handles storage, organisation and linking. AI makes the archive searchable and helps rediscover information. The original writing remains the authoritative record.
 
@@ -183,9 +183,10 @@ scripts/smoke_phase3.sh python3
 ### Using Chronicle before the cloud VM
 
 The cloud stack (Oracle VM, TLS, Khoj — issue #2) does not exist yet, but
-Chronicle is usable today. The frontend build deployed to Netlify simply has
-no backend at its own address, so it opens a connection screen instead. Three
-ways to use the app now, most local first:
+Chronicle is usable today — including the deployed Netlify site, which now
+runs its own **hosted notes backend** (Netlify Functions + a free-tier Neon
+Postgres table; see the end of this section). Locally, three ways to use the
+app now, most local first:
 
 1. **Single process on your computer — fully functional today.** Build the
    frontend once and run the backend as described above: the app at
@@ -216,6 +217,20 @@ is connected. The "Powered by Netlify" badge is hidden by the app stylesheet;
 it can also be switched off in the Netlify UI (Project configuration →
 General → Powered by Netlify badge) where the plan allows.
 
+**The hosted notes backend** ([docs/NEON_BACKEND.md](docs/NEON_BACKEND.md)) —
+the same Netlify site runs a small serverless API (`netlify/functions/`)
+backed by Neon Postgres, so the deployed app stores and syncs notes
+today: sign-in gate, daily notes, editing with conflict detection, quick
+capture with offline replay, links and stats all work, single-user as
+designed. Search serves the Phase 1 substring baseline; research mode,
+photographs and attachments stay on the full backend (honest 501s). Both
+backends speak the same REST contract and the same auth scheme — a
+`CHRONICLE_PASSWORD_HASH` or session token from one verifies on the other —
+and the notes table stores full Markdown rows, exportable to plain files at
+any time. The schema and the standard Inbox notes are created automatically
+on first use; only `DATABASE_URL`, `CHRONICLE_PASSWORD_HASH` and
+`CHRONICLE_SESSION_SECRET` need to be set in the Netlify UI.
+
 ### Pointing the frontend at a different backend
 
 The frontend talks to the backend exclusively through the REST API. Its origin
@@ -236,6 +251,10 @@ The archive location is controlled by the `CHRONICLE_ARCHIVE` environment variab
 cd backend
 python -m pip install -r requirements-dev.txt
 python -m pytest
+
+# hosted notes backend (Netlify Functions): router, auth interop with the
+# Python backend, note semantics — in-memory, no database needed
+scripts/smoke_neon_backend.sh
 ```
 
 ## Status
