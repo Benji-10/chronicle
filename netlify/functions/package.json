@@ -1,0 +1,9 @@
+{
+  "name": "chronicle-functions",
+  "private": true,
+  "type": "module",
+  "description": "Chronicle's Netlify Function API (netlify/functions/api.mjs)",
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2"
+  }
+}
