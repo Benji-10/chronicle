@@ -17,6 +17,8 @@ interface NoteViewProps {
   onRenamed?: (newPath: string, notesWithUpdatedLinks: number) => void;
   /** Refresh the note index (after creating a missing destination note). */
   onNotesChanged?: () => void;
+  /** Open another note (Ctrl/Cmd+click on a wikilink in the editor). */
+  onNavigate?: (path: string) => void;
 }
 
 /**
@@ -39,6 +41,7 @@ export default function NoteView({
   allowRename = true,
   onRenamed,
   onNotesChanged,
+  onNavigate,
 }: NoteViewProps) {
   const [text, setText] = useState("");
   const [savedAt, setSavedAt] = useState<string | null>(null);
@@ -276,7 +279,11 @@ export default function NoteView({
           value={text}
           notes={notes}
           theme={theme}
+          currentPath={path}
           onChange={setText}
+          onOpenLink={
+            onNavigate ? (target) => onNavigate(target) : undefined
+          }
           onCreateNote={
             onNotesChanged ? (target) => createMissingNote(target) : undefined
           }
