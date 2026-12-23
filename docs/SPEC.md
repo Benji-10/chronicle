@@ -357,16 +357,39 @@ Support Obsidian-compatible Wikilinks:
 [[Projects/Personal SRS application]]
 ```
 
+Obsidian's full internal-link syntax also applies (help.obsidian.md, "Internal
+links"):
+
+```markdown
+[[People/Quynn|Quynn]]        <!-- alias/display text -->
+[[Ideas/Hybrid smartwatch#Risks]]  <!-- a specific heading -->
+[[#Journal]]                  <!-- a heading of the current note -->
+[[People/Quynn#^summary]]     <!-- a block reference (opaque anchor) -->
+![[Attachments/Photos/…]]      <!-- embed (attachments, Phase 4+) -->
+```
+
 Required behaviour:
 
 - Autocomplete existing notes after typing `[[`.
 - Display note suggestions.
+- List the referenced note's headings after `#` inside the link — "# lists
+  all the headings in that note" — completing `[[Note#Heading]]` links.
+- Ctrl/Cmd-click a wikilink in the editor to open the note it points to.
 - Allow creation of missing destination notes.
 - Support aliases and display text.
-- Resolve links when notes are renamed or moved.
+- Resolve links when notes are renamed or moved — heading anchors and
+  aliases are preserved in rewritten links.
 - Display backlinks.
-- Identify broken links.
+- Identify broken links (a link is broken when its *note* part does not
+  resolve; `[[#Heading]]` same-note links never break).
 - Support links from daily notes to people, places, ideas and projects.
+- Graph view: every note a node, every resolved link between two notes an
+  edge — a canvas force-directed graph (pan, zoom, drag, hover to
+  spotlight a note's neighbourhood, click to open), backed by
+  `GET /api/graph`.
+- Research mode reads linked notes (spec §6.4): the link neighbourhood of
+  a detected entity — its outgoing links and backlinks — is added to the
+  evidence even when the note's wording never matches the query.
 
 The application should preserve compatibility with Obsidian.
 
