@@ -6,6 +6,12 @@ together with the runbook below. Only the console steps (VM creation, DNS,
 one Netlify variable) are manual. Khoj/Ollama (step 4 of the plan) wait
 until the VM exists and can be benchmarked.
 
+Interim: until the VM exists, a trimmed notes API runs on Netlify Functions
+with Neon Postgres and serves the deployed site's own `/api/*` — same REST
+contract, Markdown rows in Postgres instead of files. It is documented in the
+README ("The hosted notes backend"); this document remains the target
+topology for the full deployment.
+
 This document describes the production topology that Phase 2 will build
 ([spec v1.1 §3.3](SPEC.md#33-deployment-topology)). Phase 1 develops entirely
 on localhost; the API and storage boundaries introduced now are what make the
