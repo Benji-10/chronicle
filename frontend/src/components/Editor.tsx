@@ -1,8 +1,4 @@
-import {
-  forwardRef,
-  useImperativeHandle,
-  useMemo,
-  useRef,
+import { useCallback, forwardRef, useImperativeHandle, useMemo, useRef,
   type ComponentProps,
 } from "react";
 import CodeMirror from "@uiw/react-codemirror";
@@ -31,22 +27,73 @@ interface EditorProps {
   notes: NoteInfo[];
   theme: "light" | "dark";
   onChange: (value: string) => void;
+  /** Path of the note being edited — resolves [[#Heading]] same-note links. */
+  currentPath?: string;
   /**
    * Create a missing destination note from wikilink autocomplete (spec §4.5).
    * Receives the typed target, resolves to the created note's path (no .md)
    * or null when creation failed.
    */
   onCreateNote?: (target: string) => Promise<string | null>;
+  /**
+   * Open a note (Ctrl/Cmd+click on a wikilink, like Obsidian's live preview).
+   * Receives the destination's full path (with .md).
+   */
+  onOpenLink?: (path: string) => void;
 }
 
 /**
- * Wikilink autocomplete: after typing "[[" the archive's note index is
- * offered as completions (spec §4.5). Selecting one inserts the note path
- * plus the closing brackets. When nothing matches, a "create" completion
- * scaffolds the missing note and links it.
+ * Resolve a typed wikilink note part client-side, mirroring the backend:
+ * exact path → alias → unique bare name. Returns null when it cannot be
+ * resolved (broken or ambiguous).
+ */
+export function findNoteForTarget(
+  notes: NoteInfo[],
+  target: string,
+): NoteInfo | null {
+  const norm = target.trim().replace(/\\/g, "/");
+  if (!norm) return null;
+  const withoutMd = norm.replace(/\.md$/i, "");
+  const byPath = notes.find(
+    (note) => note.path.replace(/\.md$/, "") === withoutMd,
+  );
+  if (byPath) return byPath;
+  const byAlias = notes.find((note) => note.aliases.includes(withoutMd));
+  if (byAlias) return byAlias;
+  const name = withoutMd.split("/").pop() ?? "";
+  const byName = notes.filter(
+    (note) => note.path.replace(/\.md$/, "").split("/").pop() === name,
+  );
+  return byName.length === 1 ? byName[0] : null;
+}
+
+/** Resolve a full link body (note part + optional anchor) to a note. */
+function resolveLink(
+  notes: NoteInfo[],
+  currentPath: string | undefined,
+  link: string,
+): NoteInfo | null {
+  const hash = link.indexOf("#");
+  const notePart = (hash === -1 ? link : link.slice(0, hash)).trim();
+  if (!notePart) {
+    // [[#Heading]] — a heading of the note being edited.
+    return currentPath
+      ? notes.find((note) => note.path === currentPath) ?? null
+      : null;
+  }
+  return findNoteForTarget(notes, notePart);
+}
+
+/**
+ * Wikilink autocomplete (spec §4.5), Obsidian-style:
+ *  - after "[[": the archive's note index, plus a "create" completion when
+ *    the typed target matches nothing;
+ *  - after "[[Note#" (or a bare "[[#"): that note's headings — "# lists all
+ *    the headings in that note" — completing Note#Heading links.
  */
 function wikilinkCompletionSource(
   notes: NoteInfo[],
+  currentPath: string | undefined,
   onCreateNote?: (target: string) => Promise<string | null>,
 ) {
   return (context: CompletionContext): CompletionResult | null => {
@@ -55,6 +102,10 @@ function wikilinkCompletionSource(
       return null;
     }
     const typed = before.text.slice(2);
+    const hash = typed.lastIndexOf("#");
+    if (hash >= 0) {
+      return headingCompletions(notes, currentPath, typed, hash, before);
+    }
     const trimmed = typed.trim();
     const options: Completion[] = notes
       .filter((note) => {
@@ -99,26 +150,115 @@ function wikilinkCompletionSource(
   };
 }
 
+/**
+ * Headings of the note referenced inside "[[Note#…". "[[#…" (no note part)
+ * offers the headings of the note being edited. Selecting one completes the
+ * link, normalising the note part to the resolved path.
+ */
+function headingCompletions(
+  notes: NoteInfo[],
+  currentPath: string | undefined,
+  typed: string,
+  hash: number,
+  before: { from: number; text: string },
+): CompletionResult | null {
+  const notePart = typed.slice(0, hash).trim();
+  const headingQuery = typed.slice(hash + 1).trim().toLowerCase();
+  const target = notePart
+    ? findNoteForTarget(notes, notePart)
+    : currentPath
+      ? notes.find((note) => note.path === currentPath) ?? null
+      : null;
+  if (!target) return null;
+  const options = target.headings
+    .filter((heading) =>
+      headingQuery ? heading.toLowerCase().includes(headingQuery) : true,
+    )
+    .slice(0, 50)
+    .map((heading) => ({
+      label: heading,
+      detail: `heading in ${target.title}`,
+      apply: notePart
+        ? `${target.path.replace(/\.md$/, "")}#${heading}]]`
+        : `#${heading}]]`,
+    }));
+  if (options.length === 0) return null;
+  return { from: before.from + 2, options, validFor: /^[^\[\]\n]*$/ };
+}
+
+/** The inner body of the [[…]] link containing *pos*, or null. */
+function wikilinkBodyAt(doc: CMView["state"]["doc"], pos: number): string | null {
+  const line = doc.lineAt(pos);
+  const upToCursor = line.text.slice(0, pos - line.from);
+  const start = upToCursor.lastIndexOf("[[");
+  if (start === -1) return null;
+  const rest = line.text.slice(start + 2);
+  const end = rest.indexOf("]]");
+  if (end === -1) return null;
+  if (pos - line.from > start + 2 + end) return null; // cursor past the ]]
+  const inner = rest.slice(0, end);
+  if (!inner || inner.includes("[")) return null;
+  return inner;
+}
+
 const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
-  { value, notes, theme, onChange, onCreateNote },
+  { value, notes, theme, onChange, currentPath, onCreateNote, onOpenLink },
   ref,
 ) {
   const viewRef = useRef<CMView | null>(null);
-  // Keep the latest callback without invalidating the autocompletion config.
+  // Keep the latest callbacks without invalidating the autocompletion config.
   const createRef = useRef(onCreateNote);
   createRef.current = onCreateNote;
+  const openLinkRef = useRef(onOpenLink);
+  openLinkRef.current = onOpenLink;
+  const notesRef = useRef(notes);
+  notesRef.current = notes;
+  const currentPathRef = useRef(currentPath);
+  currentPathRef.current = currentPath;
 
   const extensions = useMemo(
     () => [
       markdown({ base: markdownLanguage }),
       autocompletion({
-        override: [wikilinkCompletionSource(notes, (target) =>
-          createRef.current ? createRef.current(target) : Promise.resolve(null),
-        )],
+        override: [
+          wikilinkCompletionSource(notes, currentPath, (target) =>
+            createRef.current ? createRef.current(target) : Promise.resolve(null),
+          ),
+        ],
       }),
     ],
-    [notes],
+    [notes, currentPath],
   );
+
+  const handleCreateEditor = useCallback((view: CMView) => {
+    viewRef.current = view;
+    // Ctrl/Cmd+click a wikilink to open the note it points to — the
+    // editor-side counterpart of Obsidian's clickable links. Registered on
+    // the editor root in the *capture* phase, so it intercepts before
+    // CodeMirror's own mousedown handling on the content element (which
+    // would turn Ctrl+click into a secondary selection instead).
+    view.dom.addEventListener(
+      "mousedown",
+      (event) => {
+        if (!(event.ctrlKey || event.metaKey)) return;
+        if (!openLinkRef.current) return;
+        const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+        if (pos === null) return;
+        const inner = wikilinkBodyAt(view.state.doc, pos);
+        if (inner === null) return;
+        const target = resolveLink(
+          notesRef.current,
+          currentPathRef.current,
+          inner.split("|")[0].trim(),
+        );
+        if (!target) return;
+        event.preventDefault();
+        event.stopPropagation();
+        openLinkRef.current(target.path);
+      },
+      true,
+    );
+  }, []);
 
   useImperativeHandle(ref, () => ({
     insert: (text: string) => {
@@ -141,9 +281,7 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
       style={{ height: "100%", fontSize: 15 }}
       extensions={extensions}
       onChange={onChange}
-      onCreateEditor={(view) => {
-        viewRef.current = view;
-      }}
+      onCreateEditor={handleCreateEditor}
       basicSetup={{ autocompletion: false, highlightActiveLine: false }}
     />
   );

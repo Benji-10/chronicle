@@ -2,6 +2,7 @@ import type {
   ArchiveStats,
   Backlink,
   BrokenLink,
+  GraphData,
   MediaPhoto,
   MediaPhotoDetail,
   MediaStatus,
@@ -258,6 +259,8 @@ export const api = {
   related: (path: string) =>
     request<RelatedResult>(`/api/related?path=${encodeURIComponent(path)}`),
   stats: () => request<ArchiveStats>("/api/stats"),
+  /** Every note as a node, every resolved wikilink as an edge (graph view). */
+  graph: () => request<GraphData>("/api/graph"),
   search: (query: string) =>
     request<SearchHit[]>(`/api/search?q=${encodeURIComponent(query)}`),
   /** Research mode (spec §6.4): evidence-first answers with citations. */

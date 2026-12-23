@@ -291,6 +291,13 @@ def get_stats() -> dict:
     return archive.stats(_root())
 
 
+@app.get("/api/graph")
+def get_graph() -> dict:
+    """Every note as a node, every resolved wikilink between two notes as an
+    edge — the data behind the graph view (spec §4.5)."""
+    return archive.graph(_root())
+
+
 # --- Attachments (spec §4.1, §5.3) ----------------------------------------
 
 MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024

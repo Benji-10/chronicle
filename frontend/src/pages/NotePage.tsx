@@ -54,6 +54,9 @@ export default function NotePage({ notes, theme, onNotesChanged }: NotePageProps
         theme={theme}
         onBacklinks={setBacklinks}
         onNotesChanged={onNotesChanged}
+        onNavigate={(target) =>
+          navigate(`/note?path=${encodeURIComponent(target)}`)
+        }
         onRenamed={(newPath) => {
           onNotesChanged();
           navigate(`/note?path=${encodeURIComponent(newPath)}`);

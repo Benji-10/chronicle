@@ -6,6 +6,7 @@ import InstallPrompt from "./components/InstallPrompt";
 import QuickCaptureModal from "./components/QuickCaptureModal";
 import ArchivePage from "./pages/ArchivePage";
 import Explore from "./pages/Explore";
+import GraphPage from "./pages/GraphPage";
 import Journal from "./pages/Journal";
 import NotePage from "./pages/NotePage";
 import Photos from "./pages/Photos";
@@ -228,6 +229,7 @@ export default function App() {
           Journal
         </NavLink>
         <NavLink to="/explore">Explore</NavLink>
+        <NavLink to="/graph">Graph</NavLink>
         <NavLink to="/photos">Photos</NavLink>
         <NavLink to="/search">Search</NavLink>
         <NavLink to="/archive">Archive</NavLink>
@@ -330,6 +332,7 @@ export default function App() {
               }
             />
             <Route path="/search" element={<Search />} />
+            <Route path="/graph" element={<GraphPage theme={theme} />} />
             <Route path="/photos" element={<Photos />} />
             <Route
               path="/archive"
@@ -349,6 +352,7 @@ export default function App() {
           Journal
         </NavLink>
         <NavLink to="/explore">Explore</NavLink>
+        <NavLink to="/graph">Graph</NavLink>
         <NavLink to="/photos">Photos</NavLink>
         <button
           type="button"

@@ -446,7 +446,30 @@ export function noteInfo(path, content) {
     updated: String(meta.updated ?? ""),
     tags: asList(meta.tags),
     aliases: asList(meta.aliases),
+    headings: noteHeadings(body),
   };
+}
+
+const HEADING_RE = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
+
+/**
+ * ATX headings in order, skipping fenced code blocks
+ * (archive.note_headings) — powers the editor's [[Note# autocomplete.
+ */
+export function noteHeadings(body) {
+  const headings = [];
+  let fenced = false;
+  for (const line of body.split("\n")) {
+    const stripped = line.replace(/^\s+/, "");
+    if (stripped.startsWith("```") || stripped.startsWith("~~~")) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced) continue;
+    const match = HEADING_RE.exec(line);
+    if (match) headings.push(match[2].trim());
+  }
+  return headings;
 }
 
 /** Excerpt around [start, end) — archive._snippet. */
@@ -468,6 +491,18 @@ export function normTarget(target) {
   return value;
 }
 
+/**
+ * Split a wikilink target into [note, anchor] at the first "#" (Obsidian
+ * syntax: [[Note#Heading]], nested #H1#H2, block [[Note#^id]], and
+ * [[#Heading]] — a heading of the current note — with an empty note part).
+ */
+export function splitTarget(target) {
+  const text = String(target).trim();
+  const hash = text.indexOf("#");
+  if (hash === -1) return [text, ""];
+  return [text.slice(0, hash), text.slice(hash + 1)];
+}
+
 /** Index of the archive for link resolution (archive._build_index). */
 export function buildIndex(notes) {
   const byPath = new Set();
@@ -487,9 +522,16 @@ export function buildIndex(notes) {
   return { byPath, byName, byAlias };
 }
 
-/** Resolve a wikilink target: exact path → alias → unique bare name. */
-export function resolveTarget(target, index) {
-  const norm = normTarget(target);
+/**
+ * Resolve a wikilink target: exact path → alias → unique bare name.
+ * Targets may carry an anchor ([[Note#Heading]], [[Note#^block]]): only the
+ * note part resolves; [[#Heading]] resolves to source, the note holding
+ * the link, so same-note heading links never read as broken.
+ */
+export function resolveTarget(target, index, source = null) {
+  const [noteTarget] = splitTarget(target);
+  if (!noteTarget) return source === null ? null : source;
+  const norm = normTarget(noteTarget);
   if (index.byPath.has(norm)) return norm;
   if (index.byAlias.has(norm)) return index.byAlias.get(norm);
   const matches = index.byName.get(norm.split("/").pop()) ?? [];
@@ -647,7 +689,9 @@ async function backlinksFor(repo, rel) {
     if (normTarget(sourceRel) === target) continue;
     const contexts = [];
     for (const match of content.matchAll(WIKILINK_RE)) {
-      if (resolveTarget(match[1], index) === target) {
+      if (
+        resolveTarget(match[1], index, normTarget(sourceRel)) === target
+      ) {
         contexts.push(
           snippet(content, match.index, match.index + match[0].length),
         );
@@ -770,14 +814,17 @@ async function updateLinksAfterRename(repo, oldRel, newRel) {
   for (const note of notes) {
     let touched = false;
     const text = note.content.replace(WIKILINK_RE, (whole, target, alias) => {
-      const norm = normTarget(target);
+      const [noteTarget, anchor] = splitTarget(target);
+      const norm = normTarget(noteTarget);
+      const suffix =
+        (anchor ? `#${anchor}` : "") + (alias ? `|${alias}` : "");
       if (norm === oldTarget) {
         touched = true;
-        return `[[${newTarget}${alias ? `|${alias}` : ""}]]`;
+        return `[[${newTarget}${suffix}]]`;
       }
       if (bareLinksSafe && norm === oldName) {
         touched = true;
-        return `[[${newName}${alias ? `|${alias}` : ""}]]`;
+        return `[[${newName}${suffix}]]`;
       }
       return whole;
     });
@@ -881,7 +928,7 @@ async function computeStats(repo, nowSeconds) {
     }
     words += body.split(/\s+/).filter(Boolean).length;
     for (const match of content.matchAll(WIKILINK_RE)) {
-      const resolved = resolveTarget(match[1], index);
+      const resolved = resolveTarget(match[1], index, normTarget(path));
       if (resolved !== null) {
         linkCounts.set(resolved, (linkCounts.get(resolved) ?? 0) + 1);
       }
@@ -1282,7 +1329,7 @@ export async function handleApi(req, deps = {}) {
         const broken = [];
         for (const { path, content } of notes) {
           for (const match of content.matchAll(WIKILINK_RE)) {
-            if (resolveTarget(match[1], index) === null) {
+            if (resolveTarget(match[1], index, normTarget(path)) === null) {
               broken.push({ source: path, target: match[1].trim() });
             }
           }
@@ -1306,7 +1353,7 @@ export async function handleApi(req, deps = {}) {
         const outgoing = [];
         const seen = new Set();
         for (const match of row.content.matchAll(WIKILINK_RE)) {
-          const resolved = resolveTarget(match[1], index);
+          const resolved = resolveTarget(match[1], index, source);
           if (resolved === null || resolved === source || seen.has(resolved)) {
             continue;
           }
@@ -1317,7 +1364,11 @@ export async function handleApi(req, deps = {}) {
         for (const note of notes) {
           const targets = new Set();
           for (const match of note.content.matchAll(WIKILINK_RE)) {
-            const resolved = resolveTarget(match[1], index);
+            const resolved = resolveTarget(
+              match[1],
+              index,
+              normTarget(note.path),
+            );
             if (resolved !== null && resolved !== normTarget(note.path)) {
               targets.add(resolved);
             }
@@ -1351,6 +1402,34 @@ export async function handleApi(req, deps = {}) {
           jsonResponse(200, await computeStats(needRepo(deps.repo), now())),
         );
 
+      case "GET /graph": {
+        // Nodes (every note, orphans included) + deduplicated resolved-link
+        // edges between distinct notes — the graph view's data (spec §4.5).
+        const repo = needRepo(deps.repo);
+        const notes = await allNotes(repo);
+        const index = buildIndex(notes);
+        const nodes = [];
+        const edges = [];
+        const seenEdges = new Set();
+        for (const { path, content } of notes) {
+          const source = normTarget(path);
+          nodes.push(noteInfo(path, content));
+          for (const match of content.matchAll(WIKILINK_RE)) {
+            const resolved = resolveTarget(match[1], index, source);
+            if (resolved === null || resolved === source) continue;
+            const key = `${source}\u0000${resolved}`;
+            if (seenEdges.has(key)) continue;
+            seenEdges.add(key);
+            edges.push({ source: path, target: `${resolved}.md` });
+          }
+        }
+        return applyCors(
+          req,
+          config,
+          jsonResponse(200, { nodes, edges }),
+        );
+      }
+
       case "GET /search":
         return applyCors(
           req,
@@ -1378,6 +1457,7 @@ export async function handleApi(req, deps = {}) {
           "/broken-links",
           "/related",
           "/stats",
+          "/graph",
           "/search",
         ]);
         if (knownPaths.has(path)) {

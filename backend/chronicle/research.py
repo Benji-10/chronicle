@@ -80,6 +80,32 @@ def _detect_entities(root: Path, query: str) -> list[dict]:
     return found
 
 
+def _link_hit(retriever, root: Path, rel: str) -> retrieval.Hit:
+    """A Hit for a linked note that retrieval never ranked.
+
+    Linked notes are evidence too (spec §6.4): when a question mentions an
+    entity, the detailed notes linked around it — the ones the archive
+    explicitly connects — are read even when their wording never matches
+    the query. The note's first indexed passage carries its date so date
+    filters and "when did I last" keep working; the score stays 0 because
+    ranking is not what found it.
+    """
+    passage = None
+    if isinstance(retriever, retrieval.BM25Retriever):
+        for candidate in retriever.passages:
+            if candidate.note_path == rel:
+                passage = candidate
+                break
+    meta, body = archive.parse_note((root / rel).read_text(encoding="utf-8"))
+    return retrieval.Hit(
+        note_path=rel,
+        title=archive.note_title(rel, meta, body),
+        snippet=re.sub(r"\s+", " ", body.strip())[:180],
+        score=0.0,
+        passage=passage,
+    )
+
+
 def _resolve_date_filter(
     query: str, today: date
 ) -> tuple[Optional[dict], list[str]]:
@@ -186,6 +212,14 @@ def research(
             )
             for hit in retriever.search(" ".join(entity_terms), WIDE_NET):
                 hits.setdefault(hit.note_path, hit)
+        # 2b: link-graph expansion — linked notes are read and incorporated:
+        # the archive's explicit [[wikilinks]] around a detected entity are
+        # evidence, even when the note's wording never matches the query
+        # ("the AI reads the linked notes and incorporates them too").
+        for entity in entities:
+            for neighbour in archive.link_neighbours(root, entity["path"]):
+                if neighbour not in hits:
+                    hits[neighbour] = _link_hit(retriever, root, neighbour)
     elif date_filter and isinstance(retriever, retrieval.BM25Retriever):
         # "What did I do this year?" — pure browse by date: every daily
         # note in range is evidence; keep the note's opening passage.
