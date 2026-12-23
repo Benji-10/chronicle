@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import BacklinksPanel from "../components/BacklinksPanel";
 import Calendar from "../components/Calendar";
 import DayPhotos from "../components/DayPhotos";
@@ -46,6 +46,7 @@ function formatHeading(iso: string): string {
 /** The daily journal: calendar, date navigation, today's entry, backlinks. */
 export default function Journal({ notes, theme, onNotesChanged }: JournalProps) {
   const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
   const dateIso = params.get("date") ?? todayIso();
   const [backlinks, setBacklinks] = useState<Backlink[]>([]);
   // On phones the calendar is collapsed by default to give the editor room;
@@ -112,6 +113,9 @@ export default function Journal({ notes, theme, onNotesChanged }: JournalProps) 
           theme={theme}
           onBacklinks={setBacklinks}
           onNotesChanged={onNotesChanged}
+          onNavigate={(path) =>
+            navigate(`/note?path=${encodeURIComponent(path)}`)
+          }
           allowRename={false}
         />
       </main>
