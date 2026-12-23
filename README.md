@@ -183,9 +183,9 @@ scripts/smoke_phase3.sh python3
 ### Using Chronicle before the cloud VM
 
 The cloud stack (Oracle VM, TLS, Khoj — issue #2) does not exist yet, but
-Chronicle is usable today. The frontend build deployed to Netlify simply has
-no backend at its own address, so it opens a connection screen instead. Three
-ways to use the app now, most local first:
+Chronicle is usable today. The deployed frontend can now carry its own
+notes API (Netlify Functions + Neon Postgres, option 3 below), or connect
+to a full backend. Four ways to use the app now, most local first:
 
 1. **Single process on your computer — fully functional today.** Build the
    frontend once and run the backend as described above: the app at
@@ -195,7 +195,12 @@ ways to use the app now, most local first:
    `http://<your-computer-ip>:8000` on the phone. It works in the phone
    browser; installing as a PWA and the offline shell need a *secure
    context* (localhost or HTTPS), which a plain LAN address is not.
-3. **The deployed Netlify frontend + a backend reachable over HTTPS.** Run
+3. **The deployed Netlify site on its own notes backend — no computer
+   needed.** A trimmed Chronicle API (Netlify Functions + Neon Postgres)
+   answers `/api/*` at the site's own address: sign in from any device and
+   capture, browse, edit, rename and search your notes. Three Netlify
+   environment variables switch it on — see ["The hosted notes backend"](#the-hosted-notes-backend-netlify-functions--neon) below.
+4. **The deployed Netlify frontend + a full backend reachable over HTTPS.** Run
    your backend anywhere reachable — e.g. your computer behind a free HTTPS
    tunnel (Tailscale Funnel terminates TLS on your machine; Cloudflare
    Tunnel relays through Cloudflare's edge) — then connect from the app:
@@ -207,7 +212,8 @@ ways to use the app now, most local first:
    2. In the app: **API connection** → enter the backend origin →
       **Test** → **Save & connect**. The origin is stored per device; no
       rebuild is needed, and an HTTPS page cannot call a plain-http backend
-      (the screen says so before the browser does).
+      (the screen says so before the browser does). To return to the built-in
+      API of option 3, use **Use same-origin API** on the connection screen.
 
 Without any backend, the deployed app still runs in **capture-only offline
 mode**: quick captures queue in the browser — the offline banner's *View
@@ -215,6 +221,57 @@ queued captures* lists and deletes them — and sync automatically once an API
 is connected. The "Powered by Netlify" badge is hidden by the app stylesheet;
 it can also be switched off in the Netlify UI (Project configuration →
 General → Powered by Netlify badge) where the plan allows.
+
+### The hosted notes backend (Netlify Functions + Neon)
+
+A trimmed Chronicle backend runs on Netlify Functions itself — no VM, no
+tunnel, no computer left on. It answers `/api/*` on the same origin as the
+deployed frontend (`netlify.toml` rewrites the API path above the SPA
+fallback), so the app's same-origin default works out of the box. Notes —
+complete Markdown files, frontmatter included — live in a Neon Postgres
+project of your own, one row per note.
+
+Set up once:
+
+1. Create a project at [neon.com](https://neon.com) and copy the connection
+   string (pooled `-pooler` or direct — the serverless driver speaks Neon's
+   HTTP proxy either way).
+2. In Netlify: Site configuration → Environment variables (make sure the
+   **Functions** scope is selected, then redeploy to apply):
+   - `DATABASE_URL` — the Neon connection string. It is only ever read
+     server-side by the Function; nothing reaches the browser bundle.
+   - `CHRONICLE_PASSWORD` — your password, or `CHRONICLE_PASSWORD_HASH`
+     (scrypt; the same format the Python backend generates, so you can
+     reuse it: `echo 'password' | python -m chronicle.auth`).
+   - `CHRONICLE_SESSION_SECRET` — a random hex secret
+     (`openssl rand -hex 32`).
+3. Open the site and sign in. Tables and the standard Inbox notes are
+   created automatically on first use; offline captures queued before now
+   sync on their own.
+
+What works: sign-in, browsing, editing, creating and renaming notes, daily
+notes, quick capture, wikilink backlinks, broken links, related notes,
+archive statistics and baseline substring search. Not on this backend yet
+(those endpoints answer a clear 501): attachments, photographs and research
+mode — they need the full backend, where they stay fully functional.
+
+Security posture: the API is public by definition, so it **fails closed** —
+until the password variables are set, every request except the health and
+auth probes is refused with 401 and setup guidance (the localhost backend's
+open-by-default mode does not apply to a public deployment). Once set, a
+single password protects the data — Chronicle is single-user by design —
+sessions are HMAC-signed, `HttpOnly`, `Secure` cookies, and failed logins
+are throttled per IP (10 per 15 minutes, tracked in the database, so the
+limit survives serverless instance churn). Anyone with the link reaches
+the sign-in gate; the password is the boundary. If the app is ever shared
+more widely, Netlify Identity can subdivide the single user without a
+schema change (the `user_id` column is ready).
+
+Your data stays portable Markdown: `select path, content from notes` via
+psql exports the whole archive back to plain `.md` files, and Neon is
+ordinary Postgres — `pg_dump` moves it anywhere. Ranked search (BM25) and
+research mode remain Python-backend features for now; a `tsvector` index
+can upgrade this backend's search in a later phase without redesign.
 
 ### Pointing the frontend at a different backend
 
@@ -236,11 +293,14 @@ The archive location is controlled by the `CHRONICLE_ARCHIVE` environment variab
 cd backend
 python -m pip install -r requirements-dev.txt
 python -m pytest
+
+# The Netlify Functions notes API (in-memory repository; no database needed)
+node --test test/functions/api.test.mjs
 ```
 
 ## Status
 
-Phase 1 (core diary, #7) and the Phase 2 API work (#9) are merged: the PWA builds on Netlify from `main`, API authentication (scrypt + signed session cookies), the frontend sign-in gate and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in; Khoj/Ollama follow once the VM exists and can be benchmarked (#2). Phase 4 (#4) adds Explore's category/timeline/statistics views, offline capture with synchronisation and conflict handling, the note rename UI, attachment upload and install prompts. Phase 5 (#5) adds the photograph media index: EXIF extraction, the Photos gallery with detail/similar views, date-based retrieval in the journal, text and (optionally, with an embedding model) semantic image search, and Google Takeout import. Phase 3 (#3) delivers the retrieval evaluation harness (golden corpus, judged queries, metrics, regression guard), upgrades search from substring matching to ranked BM25, and adds evidence-based research mode with cancelled-plan separation, date filters and honest recorded-entry counts — semantic embedding benchmarking follows with the Phase 2 VM. The frontend also works before the VM exists: a runtime connection screen points any deployment at a reachable backend, or the app continues in capture-only offline mode (see "Using Chronicle before the cloud VM").
+Phase 1 (core diary, #7) and the Phase 2 API work (#9) are merged: the PWA builds on Netlify from `main`, API authentication (scrypt + signed session cookies), the frontend sign-in gate and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in; Khoj/Ollama follow once the VM exists and can be benchmarked (#2). Phase 4 (#4) adds Explore's category/timeline/statistics views, offline capture with synchronisation and conflict handling, the note rename UI, attachment upload and install prompts. Phase 5 (#5) adds the photograph media index: EXIF extraction, the Photos gallery with detail/similar views, date-based retrieval in the journal, text and (optionally, with an embedding model) semantic image search, and Google Takeout import. Phase 3 (#3) delivers the retrieval evaluation harness (golden corpus, judged queries, metrics, regression guard), upgrades search from substring matching to ranked BM25, and adds evidence-based research mode with cancelled-plan separation, date filters and honest recorded-entry counts — semantic embedding benchmarking follows with the Phase 2 VM. The frontend also works before the VM exists: a runtime connection screen points any deployment at a reachable backend, or the app continues in capture-only offline mode (see "Using Chronicle before the cloud VM"). A hosted notes backend (Netlify Functions + Neon Postgres) now also serves the deployed site's own `/api/*` — sign-in, capture, editing and baseline search from any device until the VM exists (same section).
 
 ## Licence
 
