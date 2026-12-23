@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../api";
 import Editor, { type EditorHandle } from "./Editor";
+import { formatCreated, joinNoteHeader, splitNoteHeader } from "../noteContent";
 import type { Backlink, NoteDetail, NoteInfo } from "../types";
 
 interface NoteViewProps {
@@ -30,6 +31,11 @@ interface NoteViewProps {
  * overwriting (spec §5.6); the toolbar offers rename (spec §4.5) and
  * attachment insertion (spec §5.3); wikilink autocomplete can create missing
  * destination notes.
+ *
+ * The note's header block — frontmatter, plus the daily template's date
+ * heading — is metadata, not prose: the editor shows and edits only the
+ * body, and saves re-attach the header byte-for-byte (noteContent.ts), so
+ * titles, `updated:` patching and heading links keep working unchanged.
  */
 export default function NoteView({
   path,
@@ -50,8 +56,11 @@ export default function NoteView({
   const [conflict, setConflict] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [attaching, setAttaching] = useState(false);
+  const [created, setCreated] = useState<string | null>(null);
   const loadedPath = useRef("");
   const latest = useRef("");
+  /** Hidden metadata prefix (frontmatter + template date heading). */
+  const header = useRef("");
   const expectedUpdated = useRef<string | undefined>(undefined);
   const timer = useRef<number | undefined>(undefined);
   const loadRef = useRef(load);
@@ -59,25 +68,28 @@ export default function NoteView({
   const editorRef = useRef<EditorHandle | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  const applyDetail = (detail: NoteDetail) => {
+    const { header: hidden, body } = splitNoteHeader(detail.content, path);
+    header.current = hidden;
+    setText(body);
+    latest.current = body;
+    expectedUpdated.current =
+      detail.meta.updated === undefined || detail.meta.updated === null
+        ? undefined
+        : String(detail.meta.updated);
+    setCreated(formatCreated(detail.meta.created));
+    loadedPath.current = path;
+    setSavedAt(null);
+    setConflict(null);
+    setError(null);
+    setLoading(false);
+    onLoaded?.(detail);
+    onBacklinks?.(detail.backlinks);
+  };
+
   const reload = () => {
     const fetchNote = loadRef.current ? loadRef.current() : api.note(path);
-    fetchNote
-      .then((detail) => {
-        setText(detail.content);
-        latest.current = detail.content;
-        expectedUpdated.current =
-          detail.meta.updated === undefined || detail.meta.updated === null
-            ? undefined
-            : String(detail.meta.updated);
-        loadedPath.current = path;
-        setSavedAt(null);
-        setConflict(null);
-        setError(null);
-        setLoading(false);
-        onLoaded?.(detail);
-        onBacklinks?.(detail.backlinks);
-      })
-      .catch((err: Error) => setError(err.message));
+    fetchNote.then(applyDetail).catch((err: Error) => setError(err.message));
   };
 
   useEffect(() => {
@@ -89,17 +101,7 @@ export default function NoteView({
     fetchNote
       .then((detail) => {
         if (cancelled) return;
-        setText(detail.content);
-        latest.current = detail.content;
-        expectedUpdated.current =
-          detail.meta.updated === undefined || detail.meta.updated === null
-            ? undefined
-            : String(detail.meta.updated);
-        loadedPath.current = path;
-        setSavedAt(null);
-        setLoading(false);
-        onLoaded?.(detail);
-        onBacklinks?.(detail.backlinks);
+        applyDetail(detail);
       })
       .catch((err: ApiError | Error) => {
         if (cancelled) return;
@@ -122,7 +124,7 @@ export default function NoteView({
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
       api
-        .saveNote(path, text, expectedUpdated.current)
+        .saveNote(path, joinNoteHeader(header.current, text), expectedUpdated.current)
         .then((result) => {
           latest.current = text;
           expectedUpdated.current = result.updated;
@@ -152,7 +154,7 @@ export default function NoteView({
   /** Keep my edits: explicit overwrite after a conflict was surfaced. */
   const keepLocalVersion = () => {
     api
-      .saveNote(path, text)
+      .saveNote(path, joinNoteHeader(header.current, text))
       .then((result) => {
         latest.current = text;
         expectedUpdated.current = result.updated;
@@ -294,7 +296,9 @@ export default function NoteView({
           <span>{status}</span>
         ) : (
           <span>
-            {words} {words === 1 ? "word" : "words"} · changes save automatically
+            {words} {words === 1 ? "word" : "words"}
+            {created ? ` · created ${created}` : ""} · changes save
+            automatically
           </span>
         )}
       </div>
