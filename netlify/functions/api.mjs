@@ -1,0 +1,54 @@
+/**
+ * Chronicle API — Netlify Function (Functions 2.0, plain ESM JavaScript).
+ *
+ * Serves the whole REST surface of the Python backend's notes API from the
+ * same origin as the deployed frontend: netlify.toml rewrites /api/* here
+ * (placed above the SPA fallback), so the frontend's same-origin default
+ * works with no VITE_API_BASE_URL and no runtime connection setup.
+ *
+ * Environment variables (Netlify UI → Site configuration → Environment
+ * variables; scopes must include Functions, then redeploy):
+ *   DATABASE_URL                Neon connection string
+ *   CHRONICLE_PASSWORD          password, or CHRONICLE_PASSWORD_HASH
+ *                               (scrypt; `echo 'pw' | python -m chronicle.auth`)
+ *   CHRONICLE_SESSION_SECRET    hex secret (`openssl rand -hex 32`)
+ *
+ * All logic lives in _lib.mjs; this file only binds the platform pieces.
+ */
+
+import {
+  envValue,
+  handleApi,
+  makeSqlRepo,
+  readAuthConfig,
+} from "./_lib.mjs";
+
+/** Lazily construct the Neon HTTP client (imported only when first used). */
+function makeNeonDb(connString) {
+  let client = null;
+  return {
+    async query(text, params = []) {
+      if (client === null) {
+        const { neon } = await import("@neondatabase/serverless");
+        client = neon(connString);
+      }
+      // One statement per call: the neon() query function returns row arrays.
+      const rows = await client(text, params);
+      return { rows };
+    },
+  };
+}
+
+export default async (req, context) => {
+  const connString =
+    envValue(process.env, "DATABASE_URL") ??
+    envValue(process.env, "NEON_CONNECTION_STRING");
+  const repo = typeof connString === "string" && connString.trim()
+    ? makeSqlRepo(makeNeonDb(connString.trim()))
+    : null;
+  return handleApi(req, {
+    repo,
+    auth: readAuthConfig(process.env),
+    context,
+  });
+};
