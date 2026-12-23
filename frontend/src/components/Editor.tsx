@@ -9,6 +9,8 @@ import type {
   CompletionResult,
 } from "@codemirror/autocomplete";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { EditorView } from "@codemirror/view";
+import { livePreview } from "../livePreview";
 import type { NoteInfo } from "../types";
 
 /** Imperative surface used by the note toolbar (e.g. attachment insertion). */
@@ -219,6 +221,11 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
   const extensions = useMemo(
     () => [
       markdown({ base: markdownLanguage }),
+      // Long lines wrap instead of overflowing the editor horizontally.
+      EditorView.lineWrapping,
+      // Obsidian-style live rendering of markdown on lines the cursor is
+      // not on; the cursor's block always shows raw syntax.
+      livePreview(),
       autocompletion({
         override: [
           wikilinkCompletionSource(notes, currentPath, (target) =>
@@ -282,7 +289,14 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
       extensions={extensions}
       onChange={onChange}
       onCreateEditor={handleCreateEditor}
-      basicSetup={{ autocompletion: false, highlightActiveLine: false }}
+      // No line numbers or code folding: the note editor reads as prose
+      // (Obsidian's live preview), not as a code editor.
+      basicSetup={{
+        autocompletion: false,
+        highlightActiveLine: false,
+        lineNumbers: false,
+        foldGutter: false,
+      }}
     />
   );
 });
