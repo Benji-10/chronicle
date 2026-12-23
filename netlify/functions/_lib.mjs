@@ -316,7 +316,7 @@ function parseYamlBlock(block) {
 }
 
 function scalar(text) {
-  if (/^'.*'$/.test(text) || /^".*"$/.test(text)) {
+  if (/^'.*'$/s.test(text) || /^".*"$/s.test(text)) {
     return text.slice(1, -1);
   }
   if (text.startsWith("[") && text.endsWith("]")) {
@@ -1244,7 +1244,9 @@ export async function handleApi(req, deps = {}) {
       case "GET /daily": {
         const repo = needRepo(deps.repo);
         const raw = q("date");
-        const day = raw === null ? utcDay(now()) : toDate(raw);
+        // Python: date.fromisoformat(date_iso) if date_iso else date.today()
+        // — an empty date means "today", exactly like a missing one.
+        const day = raw ? toDate(raw) : utcDay(now());
         if (!day) throw new HttpError(400, `invalid date: ${raw}`);
         const rel = await ensureDailyNote(repo, now(), day);
         const detail = await readNoteDetail(repo, rel);

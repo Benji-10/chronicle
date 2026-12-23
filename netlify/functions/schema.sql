@@ -11,8 +11,6 @@
 -- it in a file. Rows are a store, not a derivative index — the archive can
 -- always be exported back to a plain folder of .md files:
 --
---   psql "<connection string>" -Atc \
---     "select '```' || path || '```' from notes" >/dev/null  # (paths)
 --   psql "<connection string>" -Atc "select content from notes order by path"
 --
 -- user_id is the single user ("chronicle") today; Netlify Identity, if
