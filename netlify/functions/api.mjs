@@ -13,7 +13,7 @@
  *                               (scrypt; `echo 'pw' | python -m chronicle.auth`)
  *   CHRONICLE_SESSION_SECRET    hex secret (`openssl rand -hex 32`)
  *
- * All logic lives in _lib.mjs; this file only binds the platform parts.
+ * All logic lives in _lib.mjs; this file only binds the platform pieces.
  */
 
 import {
