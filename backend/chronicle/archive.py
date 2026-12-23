@@ -194,6 +194,32 @@ def default_type(rel: str) -> str:
     return Path(rel).parts[0].lower() if Path(rel).parts else "note"
 
 
+HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
+
+
+def note_headings(body: str) -> list[str]:
+    """ATX headings in order, skipping fenced code blocks.
+
+    Powers the editor's ``[[Note#`` autocomplete and graph-friendly tooling:
+    the heading text is the anchor Obsidian-style links use, so it is
+    returned verbatim (no slug). Block identifiers (``^block-id``) are a
+    link syntax, not a listing concern, and stay out of this list.
+    """
+    headings: list[str] = []
+    fenced = False
+    for line in body.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        match = HEADING_RE.match(line)
+        if match:
+            headings.append(match.group(2).strip())
+    return headings
+
+
 def list_notes(root: Path) -> list[dict]:
     notes = []
     for path, rel in _iter_markdown(root):
@@ -208,6 +234,7 @@ def list_notes(root: Path) -> list[dict]:
                 "updated": str(meta.get("updated", "")),
                 "tags": _as_list(meta.get("tags")),
                 "aliases": _as_list(meta.get("aliases")),
+                "headings": note_headings(body),
             }
         )
     return notes
@@ -311,6 +338,22 @@ def _norm_target(target: str) -> str:
     return target
 
 
+def split_target(target: str) -> tuple[str, str]:
+    """Split a wikilink target into ``(note, anchor)`` at the first ``#``.
+
+    Obsidian syntax (help.obsidian.md, "Internal links"): ``[[Note]]``,
+    ``[[Note|alias]]``, ``[[Note#Heading]]`` — also nested ``#H1#H2`` and
+    block references ``[[Note#^block-id]]``, for which the whole remainder
+    after the first ``#`` is the anchor — and ``[[#Heading]]``, a heading of
+    the *current* note (empty note part).
+    """
+    text = target.strip()
+    if "#" not in text:
+        return text, ""
+    note, _, anchor = text.partition("#")
+    return note, anchor
+
+
 def _build_index(root: Path) -> dict:
     by_path: set[str] = set()
     by_name: dict[str, list[str]] = {}
@@ -325,14 +368,22 @@ def _build_index(root: Path) -> dict:
     return {"by_path": by_path, "by_name": by_name, "by_alias": by_alias}
 
 
-def _resolve(root: Path, target: str, index: dict | None = None) -> str | None:
+def _resolve(
+    root: Path, target: str, index: dict | None = None, source: str | None = None
+) -> str | None:
     """Resolve a wikilink target to a canonical note path (no .md), or None.
 
     Resolution order: exact path, alias, then unique bare name.
     Bare names that match several notes stay unresolved (broken) to avoid
-    silently linking to the wrong note.
+    silently linking to the wrong note. Targets may carry an Obsidian-style
+    anchor (``[[Note#Heading]]``, ``[[Note#^block]]``): only the note part
+    resolves; ``[[#Heading]]`` resolves to *source*, the note holding the
+    link, so same-note heading links never read as broken.
     """
-    norm = _norm_target(target)
+    note_target, _anchor = split_target(target)
+    if not note_target:
+        return _norm_target(source) if source else None
+    norm = _norm_target(note_target)
     if index is None:
         index = _build_index(root)
     if norm in index["by_path"]:
@@ -365,7 +416,12 @@ def backlinks(root: Path, rel: str) -> list[dict]:
         meta, body = parse_note(text)
         contexts = []
         for match in WIKILINK_RE.finditer(text):
-            if _resolve(root, match.group(1), index) == target:
+            if (
+                _resolve(
+                    root, match.group(1), index, source=_norm_target(source_rel)
+                )
+                == target
+            ):
                 contexts.append(_snippet(text, match.start(), match.end()))
         if contexts:
             results.append(
@@ -384,7 +440,7 @@ def broken_links(root: Path) -> list[dict]:
     for _path, rel in _iter_markdown(root):
         text = _path.read_text(encoding="utf-8")
         for match in WIKILINK_RE.finditer(text):
-            if _resolve(root, match.group(1), index) is None:
+            if _resolve(root, match.group(1), index, source=_norm_target(rel)) is None:
                 broken.append({"source": rel, "target": match.group(1).strip()})
     return broken
 
@@ -423,13 +479,17 @@ def _update_links_after_rename(root: Path, old_rel: str, new_rel: str) -> int:
         def replace(match: re.Match) -> str:
             nonlocal touched
             target, alias = match.group(1), match.group(2)
-            norm = _norm_target(target)
+            note_target, anchor = split_target(target)
+            norm = _norm_target(note_target)
+            suffix = (
+                (f"#{anchor}" if anchor else "") + (f"|{alias}" if alias else "")
+            )
             if norm == old_target:
                 touched = True
-                return f"[[{new_target}{f'|{alias}' if alias else ''}]]"
+                return f"[[{new_target}{suffix}]]"
             if bare_links_safe and norm == old_name:
                 touched = True
-                return f"[[{new_name}{f'|{alias}' if alias else ''}]]"
+                return f"[[{new_name}{suffix}]]"
             return match.group(0)
 
         new_text = WIKILINK_RE.sub(replace, text)
@@ -519,7 +579,7 @@ def outgoing_links(root: Path, rel: str) -> list[dict]:
     seen: set[str] = set()
     results: list[dict] = []
     for match in WIKILINK_RE.finditer(path.read_text(encoding="utf-8")):
-        resolved = _resolve(root, match.group(1), index)
+        resolved = _resolve(root, match.group(1), index, source=source)
         if resolved is None or resolved == source or resolved in seen:
             continue
         seen.add(resolved)
@@ -532,12 +592,13 @@ def _link_map(root: Path) -> dict[str, set[str]]:
     index = _build_index(root)
     mapping: dict[str, set[str]] = {}
     for path, rel in _iter_markdown(root):
+        source = _norm_target(rel)
         targets: set[str] = set()
         for match in WIKILINK_RE.finditer(path.read_text(encoding="utf-8")):
-            resolved = _resolve(root, match.group(1), index)
-            if resolved is not None and resolved != _norm_target(rel):
+            resolved = _resolve(root, match.group(1), index, source=source)
+            if resolved is not None and resolved != source:
                 targets.add(resolved)
-        mapping[_norm_target(rel)] = targets
+        mapping[source] = targets
     return mapping
 
 
@@ -557,6 +618,67 @@ def related_notes(root: Path, rel: str, limit: int = 10) -> list[dict]:
             results.append(summary)
     results.sort(key=lambda item: (-item["shared"], item["path"]))
     return results[:limit]
+
+
+# ---------------------------------------------------------------------------
+# Link graph and AI link reading (spec §4.5 graph view, §6.4 research)
+
+
+def graph(root: Path) -> dict:
+    """Nodes and resolved-link edges for the graph view.
+
+    Every note is a node (orphans included, as in Obsidian); every resolved
+    wikilink between two *different* notes is an edge — deduplicated, no
+    matter which heading or alias the link used. Self-links (including
+    ``[[#Heading]]`` links to the note's own headings) are not edges;
+    unresolved targets simply do not appear (broken-links reports those).
+    """
+    index = _build_index(root)
+    nodes: list[dict] = []
+    edges: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for path, rel in _iter_markdown(root):
+        source = _norm_target(rel)
+        meta, body = parse_note(path.read_text(encoding="utf-8"))
+        nodes.append(
+            {
+                "path": rel,
+                "title": note_title(rel, meta, body),
+                "type": str(meta.get("type") or default_type(rel)),
+            }
+        )
+        for match in WIKILINK_RE.finditer(body):
+            resolved = _resolve(root, match.group(1), index, source=source)
+            if resolved is None or resolved == source:
+                continue
+            if (source, resolved) in seen:
+                continue
+            seen.add((source, resolved))
+            edges.append({"source": rel, "target": f"{resolved}.md"})
+    return {"nodes": nodes, "edges": edges}
+
+
+def link_neighbours(root: Path, rel: str) -> list[str]:
+    """Notes directly connected to *rel* by a resolved wikilink, either way.
+
+    Research mode reads these (spec §6.4): the detailed linked notes an
+    entity links to — and those linking back — become evidence even when
+    their wording never matches the query. Sorted, so answers are stable.
+    """
+    path = safe_join(root, rel)
+    if path.suffix.lower() != ".md" or not path.is_file():
+        raise FileNotFoundError(f"note not found: {rel}")
+    index = _build_index(root)
+    source = _norm_target(rel)
+    neighbours: set[str] = set()
+    for match in WIKILINK_RE.finditer(path.read_text(encoding="utf-8")):
+        resolved = _resolve(root, match.group(1), index, source=source)
+        if resolved is not None and resolved != source:
+            neighbours.add(f"{resolved}.md")
+    for backlink in backlinks(root, rel):
+        neighbours.add(backlink["path"])
+    neighbours.discard(rel)
+    return sorted(neighbours)
 
 
 # ---------------------------------------------------------------------------
@@ -611,7 +733,7 @@ def stats(root: Path, today: date | None = None) -> dict:
                 daily_days.add(day)
         words += len(body.split())
         for match in WIKILINK_RE.finditer(text):
-            resolved = _resolve(root, match.group(1), index)
+            resolved = _resolve(root, match.group(1), index, source=_norm_target(rel))
             if resolved is not None:
                 link_counts[resolved] = link_counts.get(resolved, 0) + 1
 
