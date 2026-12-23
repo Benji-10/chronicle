@@ -196,7 +196,12 @@ app now, most local first:
    `http://<your-computer-ip>:8000` on the phone. It works in the phone
    browser; installing as a PWA and the offline shell need a *secure
    context* (localhost or HTTPS), which a plain LAN address is not.
-3. **The deployed Netlify frontend + a backend reachable over HTTPS.** Run
+3. **The deployed Netlify site on its own notes backend — no computer
+   needed.** A trimmed Chronicle API (Netlify Functions + Neon Postgres)
+   answers `/api/*` at the site's own address: sign in from any device and
+   capture, browse, edit, rename and search your notes. Three Netlify
+   environment variables switch it on — see ["The hosted notes backend"](#the-hosted-notes-backend-netlify-functions--neon) below.
+4. **The deployed Netlify frontend + a full backend reachable over HTTPS.** Run
    your backend anywhere reachable — e.g. your computer behind a free HTTPS
    tunnel (Tailscale Funnel terminates TLS on your machine; Cloudflare
    Tunnel relays through Cloudflare's edge) — then connect from the app:
@@ -208,7 +213,8 @@ app now, most local first:
    2. In the app: **API connection** → enter the backend origin →
       **Test** → **Save & connect**. The origin is stored per device; no
       rebuild is needed, and an HTTPS page cannot call a plain-http backend
-      (the screen says so before the browser does).
+      (the screen says so before the browser does). To return to the built-in
+      API of option 3, use **Use same-origin API** on the connection screen.
 
 Without any backend, the deployed app still runs in **capture-only offline
 mode**: quick captures queue in the browser — the offline banner's *View
@@ -247,7 +253,7 @@ scripts/smoke_neon_backend.sh
 
 ## Status
 
-Phase 1 (core diary, #7) and the Phase 2 API work (#9) are merged: the PWA builds on Netlify from `main`, API authentication (scrypt + signed session cookies), the frontend sign-in gate and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in; Khoj/Ollama follow once the VM exists and can be benchmarked (#2). Phase 4 (#4) adds Explore's category/timeline/statistics views, offline capture with synchronisation and conflict handling, the note rename UI, attachment upload and install prompts. Phase 5 (#5) adds the photograph media index: EXIF extraction, the Photos gallery with detail/similar views, date-based retrieval in the journal, text and (optionally, with an embedding model) semantic image search, and Google Takeout import. Phase 3 (#3) delivers the retrieval evaluation harness (golden corpus, judged queries, metrics, regression guard), upgrades search from substring matching to ranked BM25, and adds evidence-based research mode with cancelled-plan separation, date filters and honest recorded-entry counts — semantic embedding benchmarking follows with the Phase 2 VM. The frontend also works before the VM exists: a runtime connection screen points any deployment at a reachable backend, or the app continues in capture-only offline mode (see "Using Chronicle before the cloud VM").
+Phase 1 (core diary, #7) and the Phase 2 API work (#9) are merged: the PWA builds on Netlify from `main`, API authentication (scrypt + signed session cookies), the frontend sign-in gate and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in; Khoj/Ollama follow once the VM exists and can be benchmarked (#2). Phase 4 (#4) adds Explore's category/timeline/statistics views, offline capture with synchronisation and conflict handling, the note rename UI, attachment upload and install prompts. Phase 5 (#5) adds the photograph media index: EXIF extraction, the Photos gallery with detail/similar views, date-based retrieval in the journal, text and (optionally, with an embedding model) semantic image search, and Google Takeout import. Phase 3 (#3) delivers the retrieval evaluation harness (golden corpus, judged queries, metrics, regression guard), upgrades search from substring matching to ranked BM25, and adds evidence-based research mode with cancelled-plan separation, date filters and honest recorded-entry counts — semantic embedding benchmarking follows with the Phase 2 VM. The frontend also works before the VM exists: a runtime connection screen points any deployment at a reachable backend, or the app continues in capture-only offline mode (see "Using Chronicle before the cloud VM"). A hosted notes backend (Netlify Functions + Neon Postgres) now also serves the deployed site's own `/api/*` — sign-in, capture, editing and baseline search from any device until the VM exists (same section).
 
 ## Licence
 
