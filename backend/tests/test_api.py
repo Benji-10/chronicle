@@ -267,3 +267,38 @@ def test_cors_configurable_via_environment(
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
+
+
+def test_graph_endpoint(client: TestClient):
+    client.post("/api/notes", json={"path": "Places/Paris.md", "content": "# Paris\n"})
+    client.post(
+        "/api/notes",
+        json={"path": "People/Jane.md", "content": "# Jane\n\nLikes [[Paris]].\n"},
+    )
+    response = client.get("/api/graph")
+    assert response.status_code == 200
+    body = response.json()
+    paths = {node["path"] for node in body["nodes"]}
+    assert {"Places/Paris.md", "People/Jane.md"} <= paths
+    assert {"source": "People/Jane.md", "target": "Places/Paris.md"} in [
+        {"source": edge["source"], "target": edge["target"]}
+        for edge in body["edges"]
+    ]
+
+
+def test_notes_endpoint_lists_headings(client: TestClient):
+    created = client.post(
+        "/api/notes",
+        json={
+            "path": "Ideas/Active/my note.md",
+            "content": "# Title\n\nIntro.\n\n## Section\n",
+        },
+    )
+    assert created.status_code == 200
+    response = client.get("/api/notes")
+    info = next(
+        note
+        for note in response.json()
+        if note["path"] == "Ideas/Active/my note.md"
+    )
+    assert info["headings"] == ["Title", "Section"]
