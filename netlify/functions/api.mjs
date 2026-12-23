@@ -32,8 +32,10 @@ function makeNeonDb(connString) {
         const { neon } = await import("@neondatabase/serverless");
         client = neon(connString);
       }
-      // One statement per call: the neon() query function returns row arrays.
-      const rows = await client(text, params);
+      // One statement per call: sql.query takes $1 placeholders and returns
+      // row arrays — the sql function itself is tagged-template-only in
+      // @neondatabase/serverless 1.2, so client(text, params) is rejected.
+      const rows = await client.query(text, params);
       return { rows };
     },
   };
