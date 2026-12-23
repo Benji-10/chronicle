@@ -1,9 +1,22 @@
 {
-  "name": "chronicle-functions",
+  "name": "chronicle-stopgap-functions",
   "private": true,
+  "description": "Chronicle stopgap backend: the Netlify Function that serves /api/* against a Neon Postgres table (docs/STOPGAP.md).",
   "type": "module",
-  "description": "Chronicle's Netlify Function API (netlify/functions/api.mjs)",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --import tsx --test _lib/stopgap.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
   "dependencies": {
-    "@neondatabase/serverless": "^1.2.2"
+    "@neondatabase/serverless": "^1.0.0"
+  },
+  "devDependencies": {
+    "@netlify/functions": "^3.0.0",
+    "@types/node": "^20.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.0.0"
   }
 }

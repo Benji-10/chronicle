@@ -10,7 +10,7 @@ Three commitments shape the design:
 - **Human-readable storage** — everything is ordinary, Obsidian-compatible Markdown, so the archive remains usable — and portable, and exportable — even if Chronicle itself disappears.
 - **Zero monetary cost** — free, open-source components only: React + TypeScript, FastAPI, SQLite, self-hosted Khoj, Ollama, Netlify free tier, Oracle Cloud Always Free. No paid APIs, subscriptions or hosted infrastructure.
 
-The long-term objective is a searchable, interconnected record of a life: queryable in natural language, with answers that cite the original notes they came from, from your phone or your laptop.
+The long-term objective is a searchable, interconnected record of a life: queryable in natural language, with answers that cite the original notes they come from, from your phone or your laptop.
 
 > The user writes naturally. The application handles storage, organisation and linking. AI makes the archive searchable and helps rediscover information. The original writing remains the authoritative record.
 
@@ -209,9 +209,10 @@ scripts/smoke_phase3.sh python3
 ### Using Chronicle before the cloud VM
 
 The cloud stack (Oracle VM, TLS, Khoj — issue #2) does not exist yet, but
-Chronicle is usable today. The deployed frontend can now carry its own
-notes API (Netlify Functions + Neon Postgres, option 3 below), or connect
-to a full backend. Four ways to use the app now, most local first:
+Chronicle is usable today — including the deployed Netlify site, which now
+runs its own **hosted notes backend** (Netlify Functions + a free-tier Neon
+Postgres table; see the end of this section). Locally, three ways to use the
+app now, most local first:
 
 1. **Single process on your computer — fully functional today.** Build the
    frontend once and run the backend as described above: the app at
@@ -248,58 +249,7 @@ is connected. The "Powered by Netlify" badge is hidden by the app stylesheet;
 it can also be switched off in the Netlify UI (Project configuration →
 General → Powered by Netlify badge) where the plan allows.
 
-### The hosted notes backend (Netlify Functions + Neon)
-
-A trimmed Chronicle backend runs on Netlify Functions itself — no VM, no
-tunnel, no computer left on. It answers `/api/*` on the same origin as the
-deployed frontend (`netlify.toml` rewrites the API path above the SPA
-fallback), so the app's same-origin default works out of the box. Notes —
-complete Markdown files, frontmatter included — live in a Neon Postgres
-project of your own, one row per note.
-
-Set up once:
-
-1. Create a project at [neon.com](https://neon.com) and copy the connection
-   string (pooled `-pooler` or direct — the serverless driver speaks Neon's
-   HTTP proxy either way).
-2. In Netlify: Site configuration → Environment variables (make sure the
-   **Functions** scope is selected, then redeploy to apply):
-   - `DATABASE_URL` — the Neon connection string. It is only ever read
-     server-side by the Function; nothing reaches the browser bundle.
-   - `CHRONICLE_PASSWORD` — your password, or `CHRONICLE_PASSWORD_HASH`
-     (scrypt; the same format the Python backend generates, so you can
-     reuse it: `echo 'password' | python -m chronicle.auth`).
-   - `CHRONICLE_SESSION_SECRET` — a random hex secret
-     (`openssl rand -hex 32`).
-3. Open the site and sign in. Tables and the standard Inbox notes are
-   created automatically on first use; offline captures queued before now
-   sync on their own.
-
-What works: sign-in, browsing, editing, creating and renaming notes, daily
-notes, quick capture, wikilink backlinks (including `[[Note#Heading]]`
-and `[[Note|alias]]` forms), broken links, related notes, the graph view
-(`GET /api/graph`), archive statistics and baseline substring search. Not
-on this backend yet (those endpoints answer a clear 501): attachments,
-photographs and research mode — they need the full backend, where they
-stay fully functional.
-
-Security posture: the API is public by definition, so it **fails closed** —
-until the password variables are set, every request except the health and
-auth probes is refused with 401 and setup guidance (the localhost backend's
-open-by-default mode does not apply to a public deployment). Once set, a
-single password protects the data — Chronicle is single-user by design —
-sessions are HMAC-signed, `HttpOnly`, `Secure` cookies, and failed logins
-are throttled per IP (10 per 15 minutes, tracked in the database, so the
-limit survives serverless instance churn). Anyone with the link reaches
-the sign-in gate; the password is the boundary. If the app is ever shared
-more widely, Netlify Identity can subdivide the single user without a
-schema change (the `user_id` column is ready).
-
-Your data stays portable Markdown: `select path, content from notes` via
-psql exports the whole archive back to plain `.md` files, and Neon is
-ordinary Postgres — `pg_dump` moves it anywhere. Ranked search (BM25) and
-research mode remain Python-backend features for now; a `tsvector` index
-can upgrade this backend's search in a later phase without redesign.
+A fourth option now exists: the **stopgap backend** ([docs/STOPGAP.md](docs/STOPGAP.md)) — the same Netlify site runs a small serverless API (`netlify/functions/`) backed by a free-tier Neon Postgres table, so the deployed app stores and syncs notes today: sign-in gate, daily notes, editing, quick capture with offline replay, links and stats all work, single-user as designed; search, research and photographs stay on the full Phase 2 backend. Both backends speak the same REST contract and the same auth scheme, so the VM can take over (or not) without frontend changes.
 
 ### Pointing the frontend at a different backend
 
@@ -322,8 +272,9 @@ cd backend
 python -m pip install -r requirements-dev.txt
 python -m pytest
 
-# The Netlify Functions notes API (in-memory repository; no database needed)
-node --test test/functions/api.test.mjs
+# hosted notes backend (Netlify Functions): router, auth interop with the
+# Python backend, note semantics — in-memory, no database needed
+scripts/smoke_neon_backend.sh
 ```
 
 ## Status
