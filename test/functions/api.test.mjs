@@ -494,7 +494,27 @@ test("the notes list carries the full NoteInfo shape", async () => {
       updated: "",
       tags: ["family", "london"],
       aliases: ["JD"],
+      headings: ["Jane Doe"],
     },
+  ]);
+});
+
+test("note listings carry headings for the [[ autocomplete", async () => {
+  const res = await callSigned("GET", "/api/notes", {
+    seed: [
+      [
+        "Ideas/Active/my note.md",
+        "---\ntype: ideas\n---\n\n# Title\n\nIntro.\n\n## Section A\n" +
+          "```yaml\n# not a heading\n```\n" +
+          "### Deep heading with closing hashes ###\n\n" +
+          "~~~\n# also not a heading\n~~~\n",
+      ],
+    ],
+  });
+  assert.deepEqual(res.json[0].headings, [
+    "Title",
+    "Section A",
+    "Deep heading with closing hashes",
   ]);
 });
 
@@ -662,6 +682,124 @@ test("broken links lists unresolved targets only", async () => {
     seed: LINK_ARCHIVE,
   });
   assert.deepEqual(res.json, [{ source: "Scratch.md", target: "Nowhere" }]);
+});
+
+test("heading links resolve like plain links, and [[#…]] never breaks", async () => {
+  // Scratch links Paris by heading ([[Places/Paris#Riverbanks]]), Jane by
+  // alias + heading ([[JD#Phone|her number]]), itself ([[#Headings]]), and
+  // a still-broken note ([[Nowhere#Somewhere]]). Only the broken NOTE part
+  // reports; anchored links resolve exactly like plain links.
+  const anchoredArchive = [
+    ...LINK_ARCHIVE.filter(([path]) => path !== "Scratch.md"),
+    [
+      "Scratch.md",
+      "A [[Places/Paris#Riverbanks]] link, [[JD#Phone|her number]], " +
+        "a [[#Headings]] same-note link, and [[Nowhere#Somewhere]].\n",
+    ],
+  ];
+
+  const broken = await callSigned("GET", "/api/broken-links", {
+    seed: anchoredArchive,
+  });
+  assert.deepEqual(broken.json, [
+    { source: "Scratch.md", target: "Nowhere#Somewhere" },
+  ]);
+
+  const paris = await callSigned(
+    "GET",
+    "/api/backlinks?path=" + encodeURIComponent("Places/Paris.md"),
+    { seed: anchoredArchive },
+  );
+  assert.equal(paris.status, 200);
+  // Jane links Paris in the base archive; the anchored link comes from Scratch.
+  assert.deepEqual(
+    paris.json.map((entry) => entry.path),
+    ["People/Jane.md", "Scratch.md"],
+  );
+  const scratch = paris.json.find((entry) => entry.path === "Scratch.md");
+  assert.match(scratch.contexts[0], /\[\[Places\/Paris#Riverbanks\]\]/);
+
+  const jane = await callSigned(
+    "GET",
+    "/api/backlinks?path=" + encodeURIComponent("People/Jane.md"),
+    { seed: anchoredArchive },
+  );
+  assert.equal(jane.json.length, 1);
+  assert.match(jane.json[0].contexts[0], /\[\[JD#Phone\|her number\]\]/);
+});
+
+test("rename preserves heading anchors and aliases in rewritten links", async () => {
+  const repo = makeFakeRepo([
+    ["Places/Paris.md", "---\ntype: place\n---\n\n# Paris\n\nThe city.\n"],
+    [
+      "Scratch.md",
+      "See [[Paris#Riverbanks]] and [[Places/Paris.md#Riverbanks|the banks]].\n",
+    ],
+  ]);
+  const session = await signed({ repo });
+  const res = await json(
+    "POST",
+    "/api/notes/rename",
+    {
+      old_path: "Places/Paris.md",
+      new_path: "Places/France/Paris.md",
+    },
+    { repo, auth: session.auth, headers: session.headers },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.json.notes_with_updated_links, 1);
+  const scratch = await call("GET", "/api/note?path=Scratch.md", {
+    headers: session.headers,
+    repo,
+  });
+  assert.match(scratch.json.content, /\[\[Paris#Riverbanks\]\]/);
+  assert.match(
+    scratch.json.content,
+    /\[\[Places\/France\/Paris#Riverbanks\|the banks\]\]/,
+  );
+});
+
+test("graph returns nodes, resolved edges and no self-links", async () => {
+  const res = await callSigned("GET", "/api/graph", {
+    seed: LINK_ARCHIVE,
+  });
+  assert.equal(res.status, 200);
+  const { nodes, edges } = res.json;
+
+  // Every note is a node, orphans included — with enough shape to render.
+  const paths = nodes.map((node) => node.path);
+  assert.deepEqual(paths, [
+    "Daily/2027/01/2027-01-15.md",
+    "Daily/2027/01/2027-01-16.md",
+    "Daily/2027/01/2027-01-17.md",
+    "People/Jane.md",
+    "Places/Paris.md",
+    "Scratch.md",
+  ]);
+  const jane = nodes.find((node) => node.path === "People/Jane.md");
+  assert.equal(jane.title, "Jane");
+  assert.equal(jane.type, "person");
+
+  // Jane → Paris (twice: alias + bare, deduplicated) and Scratch → Jane.
+  assert.deepEqual(edges, [
+    { source: "People/Jane.md", target: "Places/Paris.md" },
+    { source: "Scratch.md", target: "People/Jane.md" },
+  ]);
+
+  // Heading links behave like plain links in the graph; [[#…]] is no edge.
+  const anchored = await callSigned("GET", "/api/graph", {
+    seed: [
+      ...LINK_ARCHIVE,
+      [
+        "Scratch.md",
+        "A [[Places/Paris#Riverbanks]] link, and a [[#Headings]] own-heading link.\n",
+      ],
+    ],
+  });
+  assert.deepEqual(anchored.json.edges, [
+    { source: "People/Jane.md", target: "Places/Paris.md" },
+    { source: "Scratch.md", target: "Places/Paris.md" },
+  ]);
 });
 
 test("related returns outgoing and co-linked notes", async () => {
