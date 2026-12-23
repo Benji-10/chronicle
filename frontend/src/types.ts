@@ -7,6 +7,8 @@ export interface NoteInfo {
   updated: string;
   tags: string[];
   aliases: string[];
+  /** ATX heading texts in order — powers the [[Note# autocomplete. */
+  headings: string[];
 }
 
 export interface Backlink {
@@ -80,6 +82,18 @@ export interface RelatedResult {
 export interface BrokenLink {
   source: string;
   target: string;
+}
+
+/** One resolved link between two notes — the graph view's edge. */
+export interface GraphEdge {
+  source: string;
+  target: string;
+}
+
+/** Node + edge payload behind the graph view (GET /api/graph). */
+export interface GraphData {
+  nodes: NoteInfo[];
+  edges: GraphEdge[];
 }
 
 export interface ArchiveStats {
