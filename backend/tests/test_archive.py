@@ -283,3 +283,111 @@ def test_list_notes_excludes_system(root: Path):
     paths = [n["path"] for n in notes]
     assert "Inbox/Quick Entries.md" in paths
     assert all(not p.startswith("System/") for p in paths)
+
+
+# --- Obsidian-style heading links, headings and the graph (spec §4.5) ----
+
+
+def test_note_headings_skip_code_fences(root: Path):
+    body = (
+        "# Title\n\nIntro.\n\n## Section A\n\n"
+        "```yaml\n# not a heading\n```\n\n"
+        "### Deep ###\n\n~~~\n# also not\n~~~\n"
+    )
+    assert archive.note_headings(body) == ["Title", "Section A", "Deep"]
+
+
+def test_list_notes_carries_headings(root: Path):
+    archive.create_note(root, "Ideas/Active/my note.md", "# Title\n\n## Section\n")
+    info = next(
+        note
+        for note in archive.list_notes(root)
+        if note["path"] == "Ideas/Active/my note.md"
+    )
+    assert info["headings"] == ["Title", "Section"]
+
+
+def test_heading_links_resolve_and_same_note_links_never_break(root: Path):
+    archive.create_note(root, "Places/Paris.md", "# Paris\n\n## Riverbanks\n\nThe Seine.\n")
+    rel = archive.ensure_daily_note(root, date(2026, 12, 12))
+    daily = root / rel
+    daily.write_text(
+        daily.read_text(encoding="utf-8")
+        + "Walked the [[Places/Paris#Riverbanks|banks]], then a [[#Journal]] section.\n",
+        encoding="utf-8",
+    )
+    # The anchored link resolves like a plain link; the same-note link is fine.
+    assert archive.broken_links(root) == []
+    links = archive.backlinks(root, "Places/Paris.md")
+    assert len(links) == 1
+    assert links[0]["path"] == rel
+    assert any("#Riverbanks" in context for context in links[0]["contexts"])
+    # An unresolved NOTE still reports, anchor and all.
+    daily.write_text(
+        daily.read_text(encoding="utf-8") + "Also [[Nowhere#Somewhere]].\n",
+        encoding="utf-8",
+    )
+    assert {"source": rel, "target": "Nowhere#Somewhere"} in archive.broken_links(root)
+
+
+def test_rename_keeps_heading_anchors_and_aliases(root: Path):
+    archive.create_note(root, "Places/Paris.md", "# Paris\n\n## Riverbanks\n")
+    rel = archive.ensure_daily_note(root, date(2026, 12, 12))
+    daily = root / rel
+    daily.write_text(
+        daily.read_text(encoding="utf-8")
+        + "See [[Paris#Riverbanks]] and [[Places/Paris.md#Riverbanks|banks]].\n",
+        encoding="utf-8",
+    )
+    archive.rename_note(root, "Places/Paris.md", "Places/France/Paris.md")
+    text = (root / rel).read_text(encoding="utf-8")
+    assert "[[Paris#Riverbanks]]" in text
+    assert "[[Places/France/Paris#Riverbanks|banks]]" in text
+    assert archive.broken_links(root) == []
+
+
+def test_graph_nodes_and_edges(root: Path):
+    archive.create_note(root, "Places/Paris.md", "---\ntype: place\n---\n\n# Paris\n\nThe city.\n")
+    archive.create_note(root, "People/Jane.md", "---\ntype: person\n---\n\n# Jane\n\nLikes [[Paris]] and [[Places/Paris.md|Paris]].\n")
+    rel = archive.ensure_daily_note(root, date(2026, 12, 12))
+    daily = root / rel
+    daily.write_text(
+        daily.read_text(encoding="utf-8")
+        + "A [[Nowhere]] link, and a [[#Heading]] own-heading link.\n",
+        encoding="utf-8",
+    )
+    data = archive.graph(root)
+    paths = {node["path"] for node in data["nodes"]}
+    # Every note is a node, orphans included; Jane's two Paris links are one
+    # deduplicated edge; broken and same-note links are no edges at all.
+    assert {"People/Jane.md", "Places/Paris.md", rel} <= paths
+    assert {"source": "People/Jane.md", "target": "Places/Paris.md"} in [
+        {"source": edge["source"], "target": edge["target"]}
+        for edge in data["edges"]
+    ]
+    assert data["edges"] == [
+        {"source": "People/Jane.md", "target": "Places/Paris.md"},
+    ]
+    paris = next(
+        node for node in data["nodes"] if node["path"] == "Places/Paris.md"
+    )
+    assert paris["title"] == "Paris"
+    # Same type rule as NoteInfo: frontmatter type, else the top folder.
+    assert paris["type"] == "places"
+
+
+def test_link_neighbours_go_both_directions(root: Path):
+    archive.create_note(root, "Places/Paris.md", "# Paris\n")
+    archive.create_note(root, "People/Jane.md", "# Jane\n\nLoves [[Paris]].\n")
+    archive.create_note(root, "Places/Lyon.md", "# Lyon\n\nSee [[Places/Paris]] too.\n")
+    rel = archive.ensure_daily_note(root, date(2026, 12, 12))
+    daily = root / rel
+    daily.write_text(
+        daily.read_text(encoding="utf-8") + "Trip to [[Paris]].\n", encoding="utf-8"
+    )
+    # Outgoing (Lyon), incoming (Jane, the daily note), sorted and deduplicated.
+    assert archive.link_neighbours(root, "Places/Paris.md") == [
+        "Daily/2026/12/2026-12-12.md",
+        "People/Jane.md",
+        "Places/Lyon.md",
+    ]
