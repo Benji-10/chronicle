@@ -124,3 +124,22 @@ def test_empty_query_is_rejected(tmp_path: Path):
 
     with pytest.raises(ValueError):
         research.research(_archive(tmp_path), "   ")
+
+
+def test_linked_notes_are_read_and_incorporated(tmp_path: Path):
+    from chronicle import research
+
+    root = _archive(tmp_path)
+    # A detailed linked note: its wording never matches the query, so only
+    # the link graph can bring it in as evidence (spec §6.4).
+    (root / "Places").mkdir(parents=True, exist_ok=True)
+    (root / "Places" / "Old Harbour.md").write_text(
+        "# Old Harbour\n\nThe market by the docks.\n", encoding="utf-8"
+    )
+    (root / "People" / "Quynn.md").write_text(
+        "# Quynn\n\nClimbing partner. Favourite spot: [[Places/Old Harbour]].\n",
+        encoding="utf-8",
+    )
+    result = research.research(root, "What have I done with Quynn?", today=TODAY)
+    assert "Quynn" in result["entities"]
+    assert "Places/Old Harbour.md" in {entry["path"] for entry in result["entries"]}
