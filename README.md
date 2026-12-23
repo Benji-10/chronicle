@@ -145,6 +145,32 @@ Phase 2 (#2).
 scripts/smoke_phase5.sh python3
 ```
 
+### Linked notes and the graph view (spec §4.5)
+
+On top of daily notes, write standalone **linked notes** — a page per
+person, place, project or idea where you expand on detailed thoughts — and
+connect everything with Obsidian's full internal-link syntax:
+
+```markdown
+[[People/Quynn]]                     a note
+[[People/Quynn|Quynn]]                with display text
+[[Ideas/Hybrid smartwatch#Risks]]    a specific heading of a note
+[[#Journal]]                         a heading of the current note
+[Obsidian Help](https://help.obsidian.md)   plain Markdown links
+```
+
+The editor behaves like Obsidian's: typing `[[` offers the archive's notes
+(and can create a missing one); typing `#` after a note name lists that
+note's headings; **Ctrl/Cmd-click** a wikilink to follow it. Backlinks,
+broken-link reports and rename-time link rewriting understand the heading
+and alias forms — a rename rewrites `[[Old#Heading|text]]` to
+`[[New#Heading|text]]`. The **Graph** page shows the whole archive as a
+force-directed map (pan, zoom, drag, hover to spotlight a note's
+neighbourhood, click to open) over `GET /api/graph`. Research mode reads
+the link graph too: when a question mentions a person, place or project,
+the notes linked around it are added to the evidence even when their
+wording never matches the question.
+
 ### Search and research (Phase 3, spec §6)
 
 Search is now **ranked** (BM25 over note passages, dependency-free and
@@ -250,10 +276,12 @@ Set up once:
    sync on their own.
 
 What works: sign-in, browsing, editing, creating and renaming notes, daily
-notes, quick capture, wikilink backlinks, broken links, related notes,
-archive statistics and baseline substring search. Not on this backend yet
-(those endpoints answer a clear 501): attachments, photographs and research
-mode — they need the full backend, where they stay fully functional.
+notes, quick capture, wikilink backlinks (including `[[Note#Heading]]`
+and `[[Note|alias]]` forms), broken links, related notes, the graph view
+(`GET /api/graph`), archive statistics and baseline substring search. Not
+on this backend yet (those endpoints answer a clear 501): attachments,
+photographs and research mode — they need the full backend, where they
+stay fully functional.
 
 Security posture: the API is public by definition, so it **fails closed** —
 until the password variables are set, every request except the health and
@@ -300,7 +328,7 @@ node --test test/functions/api.test.mjs
 
 ## Status
 
-Phase 1 (core diary, #7) and the Phase 2 API work (#9) are merged: the PWA builds on Netlify from `main`, API authentication (scrypt + signed session cookies), the frontend sign-in gate and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in; Khoj/Ollama follow once the VM exists and can be benchmarked (#2). Phase 4 (#4) adds Explore's category/timeline/statistics views, offline capture with synchronisation and conflict handling, the note rename UI, attachment upload and install prompts. Phase 5 (#5) adds the photograph media index: EXIF extraction, the Photos gallery with detail/similar views, date-based retrieval in the journal, text and (optionally, with an embedding model) semantic image search, and Google Takeout import. Phase 3 (#3) delivers the retrieval evaluation harness (golden corpus, judged queries, metrics, regression guard), upgrades search from substring matching to ranked BM25, and adds evidence-based research mode with cancelled-plan separation, date filters and honest recorded-entry counts — semantic embedding benchmarking follows with the Phase 2 VM. The frontend also works before the VM exists: a runtime connection screen points any deployment at a reachable backend, or the app continues in capture-only offline mode (see "Using Chronicle before the cloud VM"). A hosted notes backend (Netlify Functions + Neon Postgres) now also serves the deployed site's own `/api/*` — sign-in, capture, editing and baseline search from any device until the VM exists (same section).
+Phase 1 (core diary, #7) and the Phase 2 API work (#9) are merged: the PWA builds on Netlify from `main`, API authentication (scrypt + signed session cookies), the frontend sign-in gate and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in; Khoj/Ollama follow once the VM exists and can be benchmarked (#2). Phase 4 (#4) adds Explore's category/timeline/statistics views, offline capture with synchronisation and conflict handling, the note rename UI, attachment upload and install prompts. Phase 5 (#5) adds the photograph media index: EXIF extraction, the Photos gallery with detail/similar views, date-based retrieval in the journal, text and (optionally, with an embedding model) semantic image search, and Google Takeout import. Phase 3 (#3) delivers the retrieval evaluation harness (golden corpus, judged queries, metrics, regression guard), upgrades search from substring matching to ranked BM25, and adds evidence-based research mode with cancelled-plan separation, date filters and honest recorded-entry counts — semantic embedding benchmarking follows with the Phase 2 VM. The frontend also works before the VM exists: a runtime connection screen points any deployment at a reachable backend, or the app continues in capture-only offline mode (see "Using Chronicle before the cloud VM"). A hosted notes backend (Netlify Functions + Neon Postgres) now also serves the deployed site's own `/api/*` — sign-in, capture, editing and baseline search from any device until the VM exists (same section). Linking is Obsidian-grade: heading links (`[[Note#Heading]]`), same-note links, alias/display text, heading autocomplete, Ctrl/Cmd-click link following, a force-directed graph view over `/api/graph`, and research mode that reads the notes linked around an entity (spec §4.5, §6.4).
 
 ## Licence
 
