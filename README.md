@@ -217,19 +217,7 @@ is connected. The "Powered by Netlify" badge is hidden by the app stylesheet;
 it can also be switched off in the Netlify UI (Project configuration →
 General → Powered by Netlify badge) where the plan allows.
 
-**The hosted notes backend** ([docs/NEON_BACKEND.md](docs/NEON_BACKEND.md)) —
-the same Netlify site runs a small serverless API (`netlify/functions/`)
-backed by Neon Postgres, so the deployed app stores and syncs notes
-today: sign-in gate, daily notes, editing with conflict detection, quick
-capture with offline replay, links and stats all work, single-user as
-designed. Search serves the Phase 1 substring baseline; research mode,
-photographs and attachments stay on the full backend (honest 501s). Both
-backends speak the same REST contract and the same auth scheme — a
-`CHRONICLE_PASSWORD_HASH` or session token from one verifies on the other —
-and the notes table stores full Markdown rows, exportable to plain files at
-any time. The schema and the standard Inbox notes are created automatically
-on first use; only `DATABASE_URL`, `CHRONICLE_PASSWORD_HASH` and
-`CHRONICLE_SESSION_SECRET` need to be set in the Netlify UI.
+A fourth option now exists: the **stopgap backend** ([docs/STOPGAP.md](docs/STOPGAP.md)) — the same Netlify site runs a small serverless API (`netlify/functions/`) backed by a free-tier Neon Postgres table, so the deployed app stores and syncs notes today: sign-in gate, daily notes, editing, quick capture with offline replay, links and stats all work, single-user as designed; search, research and photographs stay on the full Phase 2 backend. Both backends speak the same REST contract and the same auth scheme, so the VM can take over (or not) without frontend changes.
 
 ### Pointing the frontend at a different backend
 

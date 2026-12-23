@@ -1,31 +1,31 @@
 # Netlify configuration — static Chronicle frontend (spec v1.1 §3.3) plus
-# the Neon-backed notes API (netlify/functions/api.mjs) served under /api/*.
+# the stopgap backend (docs/STOPGAP.md): a single Function under
+# netlify/functions/api.ts serving /api/* against a Neon Postgres table,
+# until the Oracle Cloud VM exists (#2). The frontend's same-origin default
+# then reaches this function — no VITE_API_BASE_URL needed — and it can still
+# be pointed elsewhere per device via the in-app connection screen.
 
 [build]
   # npm ci is required: Netlify only auto-installs deps when package.json is
-  # at the repo root; ours are in netlify/functions/ and frontend/ (exit 127
-  # "tsc: not found" without it). The function's @neondatabase/serverless
-  # dependency is installed explicitly so the deploy never depends on
-  # implicit behavior.
+  # at the repo root; ours is in frontend/ (exit 127 "tsc: not found" without it).
+  # The stopgap function's dependencies (netlify/functions/package.json) are
+  # installed the same way before the frontend build.
   command = "cd netlify/functions && npm install --silent --no-audit --no-fund && cd ../../frontend && npm ci && npm run build"
   publish = "frontend/dist"
 
 [build.environment]
   NODE_VERSION = "20"
 
-# The Functions API answers /api/* on the same origin as the frontend, so
-# the deployed app works with its same-origin default — no VITE_API_BASE_URL
-# and no runtime connection setup (see README, "The hosted notes backend").
-#
-# Environment variables — Netlify UI → Site configuration → Environment
-# variables (scopes must include Functions; redeploy after changing them):
-#   DATABASE_URL               Neon connection string (pooled or direct)
-#   CHRONICLE_PASSWORD          plaintext password, or CHRONICLE_PASSWORD_HASH
-#                              (scrypt: echo 'pw' | python -m chronicle.auth)
-#   CHRONICLE_SESSION_SECRET   hex secret (openssl rand -hex 32)
+# Stopgap backend env vars — set in the Netlify UI (Site configuration →
+# Environment variables), never with a VITE_ prefix (that is the public bundle):
+#   DATABASE_URL               = Neon pooled connection string
+#   CHRONICLE_PASSWORD_HASH    = same format as the Python backend
+#   CHRONICLE_SESSION_SECRET   = openssl rand -hex 32
+#   CHRONICLE_SESSION_DAYS     = optional, default 30
+# See docs/STOPGAP.md for the full setup guide.
 
-# The API rewrite MUST stay above the SPA fallback: redirects are processed
-# in file order and the first match wins.
+# API routes go to the stopgap function. This rule MUST stay above the SPA
+# fallback below: Netlify applies the first matching redirect.
 [[redirects]]
   from = "/api/*"
   to = "/.netlify/functions/api/:splat"
