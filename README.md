@@ -160,11 +160,18 @@ connect everything with Obsidian's full internal-link syntax:
 ```
 
 The editor behaves like Obsidian's: typing `[[` offers the archive's notes
-(and can create a missing one); typing `#` after a note name lists that
-note's headings; **Ctrl/Cmd-click** a wikilink to follow it. Backlinks,
-broken-link reports and rename-time link rewriting understand the heading
-and alias forms — a rename rewrites `[[Old#Heading|text]]` to
-`[[New#Heading|text]]`. The **Graph** page shows the whole archive as a
+(and can create a missing one — the part before any `|` alias is the note
+name, and drafting the alias keeps the popup open); typing `#` after a note
+name lists that note's headings; clicking a rendered wikilink follows it
+(**Ctrl/Cmd-click** works on raw syntax too). Blocks the cursor is not in
+render live — headings, emphasis, lists, quotes, tasks and **tables** show
+as they will read (click into a table to edit its raw markdown); a
+formatting toolbar above the editor and **Ctrl/Cmd-B / I / E / K** cover
+the same ground on touch keyboards. In **Explore**, right-click (or the
+"⋯" button) a note or folder for **Rename / Duplicate / Delete / New note
+here**. Backlinks, broken-link reports and rename-time link rewriting
+understand the heading and alias forms — a rename rewrites
+`[[Old#Heading|text]]` to `[[New#Heading|text]]`. The **Graph** page shows the whole archive as a
 force-directed map (pan, zoom, drag, hover to spotlight a note's
 neighbourhood, click to open) over `GET /api/graph`. Research mode reads
 the link graph too: when a question mentions a person, place or project,
@@ -225,7 +232,7 @@ app now, most local first:
 3. **The deployed Netlify site on its own notes backend — no computer
    needed.** A trimmed Chronicle API (Netlify Functions + Neon Postgres)
    answers `/api/*` at the site's own address: sign in from any device and
-   capture, browse, edit, rename and search your notes. Three Netlify
+   capture, browse, edit, rename, delete and search your notes. Three Netlify
    environment variables switch it on — see ["The hosted notes backend"](#the-hosted-notes-backend-netlify-functions--neon) below.
 4. **The deployed Netlify frontend + a full backend reachable over HTTPS.** Run
    your backend anywhere reachable — e.g. your computer behind a free HTTPS
