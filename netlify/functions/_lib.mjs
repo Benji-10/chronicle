@@ -985,6 +985,170 @@ async function searchNotes(repo, query, limit) {
 }
 
 // ---------------------------------------------------------------------------
+// AI retouch (POST /ai/retouch) — rewrite rough notes into good prose
+
+/**
+ * Entry length and completion caps. The input cap keeps prompts small and
+ * fast; the output cap stops runaway generations. Netlify's synchronous
+ * functions are cut at ~10 s by default, so the default provider timeout
+ * (readAiConfig) is 9 s to fail with a clean JSON error before the
+ * platform replaces it with an HTML 502.
+ */
+export const RETOUCH_MAX_CHARS = 16000;
+export const RETOUCH_MAX_TOKENS = 3000;
+
+/**
+ * The system prompt for a retouch. Written for a *journal*: faithfulness
+ * beats elegance. The model may only rephrase, correct and reformat what
+ * the author actually wrote; wikilinks and headings are app plumbing and
+ * must survive untouched (broken links, note titles and [[Note#Heading]]
+ * anchors all depend on them).
+ */
+export const RETOUCH_SYSTEM_PROMPT = [
+  "You retouch entries in Chronicle, a personal journal. The user writes",
+  "rough, quick notes — often bullet fragments — and you return the same",
+  "entry, well written and well formatted.",
+  "",
+  "Hard rules:",
+  "- Faithfulness above all. Never invent or guess facts, dates, names,",
+  "  numbers, places, feelings or opinions, and never drop information:",
+  "  every fact, task, question and aside in the source must survive.",
+  "- Spell check and fix grammar and punctuation. Match the author's own",
+  "  English variant (British or American) where it shows.",
+  "- Tighten repetition and filler, but keep the author's voice: first",
+  "  person, plain and honest. No motivational commentary, no added",
+  "  conclusions, no summary of your own.",
+  "- Preserve [[wikilinks]] — including [[Note#Heading]] and display forms",
+  "  like [[Note|label]] — and ![[embeds]] exactly as written: they are app",
+  "  links, not prose. Preserve #tags and URLs too.",
+  "- Keep heading wording stable: other entries may link to a heading, so",
+  "  fix only obvious typos. Never rename, add or remove a level-1 heading.",
+  "- Write in the same language as the source entry.",
+  "",
+  "Formatting guidance:",
+  "- Turn fragmented notes and bullet lists into flowing paragraphs when",
+  "  they narrate the day. Keep a list as a list when the items are",
+  "  parallel records (tasks, shopping, meals).",
+  "- Use markdown where it genuinely helps: ## section headings for",
+  "  distinct topics, **bold** for key names and places, - bullets for",
+  "  true lists, > quotes for things worth pulling out.",
+  "- When the notes record repeated or comparable values (times, meals,",
+  "  expenses, scores), a | table | is usually the clearest form.",
+  "",
+  "Return ONLY the rewritten entry as markdown. No preamble, no",
+  "  explanations, no code fences.",
+].join("\n");
+
+/**
+ * AI provider configuration from environment variables. Any
+ * OpenAI-compatible chat-completions API works:
+ *   CHRONICLE_AI_API_KEY    required to enable the feature
+ *   CHRONICLE_AI_BASE_URL   default https://api.openai.com/v1
+ *   CHRONICLE_AI_MODEL      default gpt-4o-mini
+ *   CHRONICLE_AI_TIMEOUT_MS default 9000 (raise it after Netlify bumps
+ *                           the function timeout for the site)
+ */
+export function readAiConfig(env) {
+  const apiKey = trimmed(env, "CHRONICLE_AI_API_KEY") || null;
+  const baseUrl = (
+    trimmed(env, "CHRONICLE_AI_BASE_URL") || "https://api.openai.com/v1"
+  ).replace(/\/+$/, "");
+  const model = trimmed(env, "CHRONICLE_AI_MODEL") || "gpt-4o-mini";
+  let timeoutMs = parseInt(trimmed(env, "CHRONICLE_AI_TIMEOUT_MS") || "9000", 10);
+  if (!Number.isFinite(timeoutMs)) timeoutMs = 9000;
+  timeoutMs = Math.max(1000, Math.min(timeoutMs, 55000));
+  return {
+    apiKey,
+    baseUrl,
+    model,
+    timeoutMs,
+    maxTokens: RETOUCH_MAX_TOKENS,
+  };
+}
+
+/** True when `ai` is usable: an injected completer or a configured key. */
+export function aiAvailable(ai) {
+  return Boolean(
+    ai && (typeof ai.complete === "function" || ai.apiKey),
+  );
+}
+
+/** Strip a whole-response code fence the model was told not to add. */
+function stripResponseFence(text) {
+  const match = /^```[a-zA-Z]*\n([\s\S]*?)\n?```$/.exec(text);
+  return match ? match[1] : text;
+}
+
+/**
+ * One chat completion against an OpenAI-compatible endpoint. `fetchImpl`
+ * is injectable for tests. Throws HttpError(504) on timeout and
+ * HttpError(502) for anything else the caller can show verbatim.
+ */
+export async function completeChat(
+  config,
+  systemPrompt,
+  userText,
+  fetchImpl = globalThis.fetch,
+) {
+  let response;
+  try {
+    response = await fetchImpl(`${config.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${config.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: config.model,
+        temperature: 0.3,
+        max_tokens: config.maxTokens ?? RETOUCH_MAX_TOKENS,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userText },
+        ],
+      }),
+      signal: AbortSignal.timeout(config.timeoutMs ?? 9000),
+    });
+  } catch (err) {
+    if (err && (err.name === "TimeoutError" || err.name === "AbortError")) {
+      throw new HttpError(
+        504,
+        "the AI provider timed out; try again or shorten the entry",
+      );
+    }
+    throw new HttpError(502, `the AI provider request failed: ${err.message}`);
+  }
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new HttpError(
+      502,
+      `the AI provider answered HTTP ${response.status}` +
+        (detail ? `: ${detail.slice(0, 300)}` : ""),
+    );
+  }
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new HttpError(502, "invalid JSON from the AI provider");
+  }
+  const content = data?.choices?.[0]?.message?.content;
+  if (typeof content !== "string") {
+    throw new HttpError(502, "no completion in the AI provider response");
+  }
+  return stripResponseFence(content.trim());
+}
+
+/** Run a retouch through the injected completer or the real provider. */
+async function aiComplete(ai, systemPrompt, userText) {
+  if (typeof ai.complete === "function") {
+    const out = await ai.complete(systemPrompt, userText);
+    return typeof out === "string" ? out : "";
+  }
+  return completeChat(ai, systemPrompt, userText);
+}
+
+// ---------------------------------------------------------------------------
 // Request handling
 
 function clientIp(req, context) {
@@ -1440,6 +1604,60 @@ export async function handleApi(req, deps = {}) {
           ),
         );
 
+      case "GET /ai/status": {
+        // The editor hides the Retouch button unless this reports enabled.
+        const ai = deps.ai ?? readAiConfig(process.env);
+        return applyCors(
+          req,
+          config,
+          jsonResponse(200, {
+            enabled: aiAvailable(ai),
+            model: aiAvailable(ai) ? ai.model ?? null : null,
+          }),
+        );
+      }
+
+      case "POST /ai/retouch": {
+        const ai = deps.ai ?? readAiConfig(process.env);
+        if (!aiAvailable(ai)) {
+          throw new HttpError(
+            503,
+            "AI retouch is not configured: set CHRONICLE_AI_API_KEY in the " +
+              "site environment variables (Functions scope) — any " +
+              "OpenAI-compatible provider works (CHRONICLE_AI_BASE_URL, " +
+              "CHRONICLE_AI_MODEL), then redeploy",
+          );
+        }
+        const body = await readJson(req);
+        const text = typeof body.text === "string" ? body.text : "";
+        if (!text.trim()) throw new HttpError(400, "text is required");
+        if (text.length > RETOUCH_MAX_CHARS) {
+          throw new HttpError(
+            413,
+            `entry too long to retouch: ${text.length} characters ` +
+              `(limit ${RETOUCH_MAX_CHARS}) — split it up or shorten it`,
+          );
+        }
+        let rewritten;
+        try {
+          rewritten = await aiComplete(ai, RETOUCH_SYSTEM_PROMPT, text);
+        } catch (err) {
+          if (err instanceof HttpError) throw err;
+          throw new HttpError(502, `the retouch failed: ${err.message}`);
+        }
+        if (!rewritten || !rewritten.trim()) {
+          throw new HttpError(502, "the AI provider returned an empty rewrite");
+        }
+        return applyCors(
+          req,
+          config,
+          jsonResponse(200, {
+            text: rewritten,
+            model: ai.model ?? null,
+          }),
+        );
+      }
+
       default: {
         // Same path with another method → 405, like FastAPI.
         const knownPaths = new Set([
@@ -1459,6 +1677,8 @@ export async function handleApi(req, deps = {}) {
           "/stats",
           "/graph",
           "/search",
+          "/ai/status",
+          "/ai/retouch",
         ]);
         if (knownPaths.has(path)) {
           return applyCors(
