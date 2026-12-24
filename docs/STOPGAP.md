@@ -77,9 +77,31 @@ hidden). Add, then redeploy:
 | Variable | Value |
 | ----- | ----- |
 | `CHRONICLE_AI_API_KEY` | provider API key — required to enable |
-| `CHRONICLE_AI_MODEL` | default `gpt-4o-mini` |
-| `CHRONICLE_AI_BASE_URL` | default `https://api.openai.com/v1` — point it at Groq, OpenRouter, Together, a local gateway, … anything speaking the OpenAI chat-completions shape |
+| `CHRONICLE_AI_MODEL` | default `gpt-4o-mini` (for Gemini, a model ID such as `gemini-3.1-flash-lite`) |
+| `CHRONICLE_AI_BASE_URL` | default `https://api.openai.com/v1` — point it at Groq, OpenRouter, Together, a local gateway, … anything speaking the OpenAI chat-completions shape; a Google AI Studio URL is detected automatically (see below) |
 | `CHRONICLE_AI_TIMEOUT_MS` | default `9000` — Netlify cuts synchronous functions at ~10 s; raise this only after Netlify support bumps the site's function timeout (max 26 s) |
+
+**Google AI Studio (Gemini).** Set the base URL to Google's host and any
+Gemini model ID:
+
+```text
+CHRONICLE_AI_API_KEY  = your AI Studio key (the new AQ.-format keys work)
+CHRONICLE_AI_BASE_URL = https://generativelanguage.googleapis.com
+CHRONICLE_AI_MODEL    = gemini-3.1-flash-lite
+```
+
+The function detects the Google host and calls Gemini's *native*
+`generateContent` API rather than Google's OpenAI-compatible route: AI
+Studio's new AQ.-format keys — the only kind it issues now — don't
+authenticate as `Authorization: Bearer` on the OpenAI-compatible route
+(a Google-side issue), while the native endpoint accepts them via the
+`x-goog-api-key` header. The URL Google's own docs suggest for OpenAI
+clients (`…/v1beta/openai/`) works here too — the host alone selects the
+native route.
+
+A 401/403 from any provider comes back with a hint: the usual cause is a
+key from one provider sent to another provider's endpoint (a Gemini key
+with the default OpenAI base URL, for example).
 
 The system prompt (see `RETOUCH_SYSTEM_PROMPT` in `netlify/functions/_lib.mjs`)
 instructs the model to preserve every fact, `[[wikilink]]` and heading, and
@@ -98,8 +120,8 @@ review step. Entries over 16 000 characters are refused with a 413.
   which is a localhost convenience and unsafe on a published URL.
 - Login is throttled at 10 failures / 15 minutes per client, in memory per
   warm function instance (best effort, as on the single-process Python host).
-- Sessions are stateless HMAC tokens, exactly like `auth.py`: logout clears
-  the cookie; an already-issued token cannot be revoked server-side.
+- Sessions are stateless HMAC tokens, exactly like `auth.py`: logout clears the
+  cookie; an already-issued token cannot be revoked server-side.
 - `DATABASE_URL` lives only in the function environment. The frontend never
   sees it.
 
