@@ -512,6 +512,65 @@ textarea:focus {
   text-decoration-thickness: 1.5px;
 }
 
+/* Rendered tables (live preview): a real <table> in place of the block. */
+
+.editor-shell .cm-md-table {
+  overflow-x: auto;
+  max-width: 100%;
+  margin: 2px 0 6px;
+}
+
+.editor-shell .cm-md-table table {
+  border-collapse: collapse;
+  font-size: 0.95em;
+}
+
+.editor-shell .cm-md-table th,
+.editor-shell .cm-md-table td {
+  border: 1px solid var(--border);
+  padding: 5px 10px;
+  vertical-align: top;
+}
+
+.editor-shell .cm-md-table th {
+  background: var(--hover);
+  font-weight: 600;
+}
+
+/* Formatting toolbar above the editor (Obsidian's editing toolbar). */
+
+.editor-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+}
+
+.editor-toolbar button {
+  min-width: 30px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 0 7px;
+  line-height: 1;
+}
+
+.editor-toolbar button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.editor-toolbar .toolbar-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 4px;
+}
+
 /* Backlinks */
 
 .backlinks {
@@ -837,6 +896,83 @@ textarea:focus {
 .tree .note.selected {
   background: var(--selected);
   border-radius: 6px;
+}
+
+/* Rows hold the entry plus its "⋯" actions button (touch has no
+   right-click, so the kebab opens the same menu). */
+
+.tree .tree-row {
+  display: flex;
+  align-items: center;
+}
+
+.tree .tree-row .folder,
+.tree .tree-row .note {
+  flex: 1;
+  min-width: 0;
+}
+
+.tree .kebab {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 6px;
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0;
+}
+
+.tree .tree-row:hover .kebab {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .tree .kebab {
+    opacity: 0.55;
+  }
+}
+
+.tree .kebab:hover {
+  color: var(--text);
+  background: var(--hover);
+  border-radius: 6px;
+}
+
+/* Floating actions menu (tree right-click / kebab). */
+
+.context-menu {
+  position: fixed;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  min-width: 170px;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+}
+
+.context-item {
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 7px 12px;
+  border-radius: 6px;
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.context-item:hover {
+  background: var(--hover);
+}
+
+.context-item.danger {
+  color: var(--danger);
+}
+
+.linkbtn.danger {
+  color: var(--danger);
 }
 
 /* Search */
