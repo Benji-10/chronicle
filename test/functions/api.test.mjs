@@ -21,6 +21,12 @@ import {
   readAuthConfig,
   dumpNote,
   parseNote,
+  RETOUCH_SYSTEM_PROMPT,
+  RETOUCH_MAX_CHARS,
+  RETOUCH_MAX_TOKENS,
+  readAiConfig,
+  aiAvailable,
+  completeChat,
 } from "../../netlify/functions/_lib.mjs";
 
 const TEST_NOW = 1_800_000_000; // fixed epoch: 2027-01-15T08:40:00Z
@@ -87,7 +93,7 @@ function authConfig(overrides = {}) {
 }
 
 async function call(method, path, opts = {}) {
-  const { body, headers = {}, repo, auth, now, context } = opts;
+  const { body, headers = {}, repo, auth, now, context, ai } = opts;
   const init = { method, headers: { ...headers } };
   if (body !== undefined) {
     init.headers = { "content-type": "application/json", ...headers };
@@ -100,6 +106,8 @@ async function call(method, path, opts = {}) {
       auth: auth ?? authConfig(),
       now: now ?? TEST_NOW,
       context,
+      // undefined → the router falls back to readAiConfig(process.env)
+      ai,
     },
   );
   const json = await response.json().catch(() => null);
@@ -923,4 +931,250 @@ test("dumpNote writes frontmatter the parser round-trips (like Python)", () => {
   });
   // Python's parse_note keeps the blank separator line in the body.
   assert.equal(body, "\n# Body\n");
+});
+
+// ---------------------------------------------------------------------------
+// AI retouch — POST /api/ai/retouch, GET /api/ai/status
+
+test("ai status reports disabled until a provider is configured", async () => {
+  const session = await signed();
+  const off = readAiConfig({}); // deterministic: never trust CI env
+  const res = await call("GET", "/api/ai/status", {
+    headers: session.headers,
+    ai: off,
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.json, { enabled: false, model: null });
+
+  assert.equal(aiAvailable(off), false);
+  assert.equal(aiAvailable({ apiKey: "sk-1", model: "m" }), true);
+  assert.equal(aiAvailable({ complete: async () => "x" }), true);
+});
+
+test("ai status reports the configured model", async () => {
+  const session = await signed();
+  const res = await call("GET", "/api/ai/status", {
+    headers: session.headers,
+    ai: { complete: async () => "x", model: "mini-test" },
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.json, { enabled: true, model: "mini-test" });
+});
+
+test("ai endpoints sit behind the session gate", async () => {
+  const status = await call("GET", "/api/ai/status");
+  assert.equal(status.status, 401);
+  const retouch = await json("POST", "/api/ai/retouch", { text: "hi" });
+  assert.equal(retouch.status, 401);
+  assert.deepEqual(retouch.json, { detail: "authentication required" });
+});
+
+test("ai retouch answers 503 with setup guidance when unconfigured", async () => {
+  const session = await signed();
+  const res = await json("POST", "/api/ai/retouch", { text: "hi" }, {
+    headers: session.headers,
+    ai: readAiConfig({}),
+  });
+  assert.equal(res.status, 503);
+  assert.match(res.json.detail, /CHRONICLE_AI_API_KEY/);
+  assert.match(res.json.detail, /CHRONICLE_AI_BASE_URL/);
+});
+
+test("ai retouch rewrites the text through the injected provider", async () => {
+  const session = await signed();
+  let captured = null;
+  const ai = {
+    async complete(system, user) {
+      captured = { system, user };
+      return "## Rewritten\n\nFlowing prose, [[Ben]] intact.";
+    },
+    model: "mini-test",
+  };
+  const res = await json(
+    "POST",
+    "/api/ai/retouch",
+    { text: "rough bullet notes" },
+    { headers: session.headers, ai },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.json.text, "## Rewritten\n\nFlowing prose, [[Ben]] intact.");
+  assert.equal(res.json.model, "mini-test");
+  // The router forwards the journal-faithfulness prompt verbatim.
+  assert.equal(captured.system, RETOUCH_SYSTEM_PROMPT);
+  assert.match(captured.system, /Never invent or guess facts/);
+  assert.equal(captured.user, "rough bullet notes");
+});
+
+test("ai retouch validation: missing text 400, blank 400, over-long 413", async () => {
+  const session = await signed();
+  const extra = { headers: session.headers, ai: { complete: async () => "x" } };
+  const missing = await json("POST", "/api/ai/retouch", {}, extra);
+  assert.equal(missing.status, 400);
+  assert.equal(missing.json.detail, "text is required");
+  const blank = await json("POST", "/api/ai/retouch", { text: "   " }, extra);
+  assert.equal(blank.status, 400);
+  const tooLong = await json(
+    "POST",
+    "/api/ai/retouch",
+    { text: "x".repeat(RETOUCH_MAX_CHARS + 1) },
+    extra,
+  );
+  assert.equal(tooLong.status, 413);
+  assert.match(tooLong.json.detail, /entry too long/);
+});
+
+test("ai retouch surfaces provider failures and empty rewrites as 502", async () => {
+  const session = await signed();
+  const failing = {
+    headers: session.headers,
+    ai: { complete: async () => { throw new Error("boom"); } },
+  };
+  const failed = await json("POST", "/api/ai/retouch", { text: "a" }, failing);
+  assert.equal(failed.status, 502);
+  assert.match(failed.json.detail, /boom/);
+
+  const empty = await json(
+    "POST",
+    "/api/ai/retouch",
+    { text: "a" },
+    { headers: session.headers, ai: { complete: async () => "   " } },
+  );
+  assert.equal(empty.status, 502);
+  assert.match(empty.json.detail, /empty rewrite/);
+});
+
+test("wrong methods on the ai paths give 405", async () => {
+  const session = await signed();
+  const del = await call("DELETE", "/api/ai/retouch", {
+    headers: session.headers,
+  });
+  assert.equal(del.status, 405);
+  const put = await call("PUT", "/api/ai/status", { headers: session.headers });
+  assert.equal(put.status, 405);
+});
+
+test("readAiConfig defaults and clamps", () => {
+  const defaults = readAiConfig({});
+  assert.deepEqual(defaults, {
+    apiKey: null,
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-4o-mini",
+    timeoutMs: 9000,
+    maxTokens: RETOUCH_MAX_TOKENS,
+  });
+  const custom = readAiConfig({
+    CHRONICLE_AI_API_KEY: "sk-9",
+    CHRONICLE_AI_BASE_URL: "https://groq.example/v1/",
+    CHRONICLE_AI_MODEL: "llama-3",
+    CHRONICLE_AI_TIMEOUT_MS: "999999",
+  });
+  assert.equal(custom.apiKey, "sk-9");
+  assert.equal(custom.baseUrl, "https://groq.example/v1");
+  assert.equal(custom.model, "llama-3");
+  assert.equal(custom.timeoutMs, 55000);
+});
+
+test("completeChat speaks OpenAI-compatible chat completions", async () => {
+  let seen = null;
+  const fetchStub = async (url, init) => {
+    seen = { url, init };
+    return new Response(
+      JSON.stringify({
+        choices: [{ message: { content: "Hello in prose." } }],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  };
+  const config = {
+    apiKey: "sk-1",
+    baseUrl: "https://provider.example/v1",
+    model: "m1",
+    timeoutMs: 5000,
+    maxTokens: 77,
+  };
+  const out = await completeChat(config, "SYS", "USER", fetchStub);
+  assert.equal(out, "Hello in prose.");
+  assert.equal(seen.url, "https://provider.example/v1/chat/completions");
+  assert.equal(seen.init.method, "POST");
+  assert.equal(
+    seen.init.headers.authorization,
+    "Bearer sk-1",
+  );
+  const payload = JSON.parse(seen.init.body);
+  assert.equal(payload.model, "m1");
+  assert.equal(payload.max_tokens, 77);
+  assert.deepEqual(payload.messages, [
+    { role: "system", content: "SYS" },
+    { role: "user", content: "USER" },
+  ]);
+});
+
+test("completeChat strips a whole-response code fence", async () => {
+  const fenced = async () =>
+    new Response(
+      JSON.stringify({
+        choices: [{ message: { content: "```markdown\nhello\n```" } }],
+      }),
+      { status: 200 },
+    );
+  const config = { apiKey: "k", baseUrl: "https://p/v1", timeoutMs: 5000 };
+  assert.equal(await completeChat(config, "s", "u", fenced), "hello");
+  // An entry that legitimately *ends* with a fence is not unwrapped.
+  const inner = async () =>
+    new Response(
+      JSON.stringify({
+        choices: [
+          { message: { content: "para\n\n```js\ncode\n```" } },
+        ],
+      }),
+      { status: 200 },
+    );
+  assert.equal(
+    await completeChat(config, "s", "u", inner),
+    "para\n\n```js\ncode\n```",
+  );
+});
+
+test("completeChat maps provider errors and timeouts", async () => {
+  const config = { apiKey: "k", baseUrl: "https://p/v1", timeoutMs: 5000 };
+  const unauthorized = async () =>
+    new Response(JSON.stringify({ error: "bad key" }), { status: 401 });
+  await assert.rejects(
+    () => completeChat(config, "s", "u", unauthorized),
+    (err) => err.status === 502 && /HTTP 401/.test(err.detail),
+  );
+
+  const badJson = async () =>
+    new Response("not json", { status: 200 });
+  await assert.rejects(
+    () => completeChat(config, "s", "u", badJson),
+    (err) => err.status === 502 && /invalid JSON/.test(err.detail),
+  );
+
+  const noChoices = async () =>
+    new Response(JSON.stringify({}), { status: 200 });
+  await assert.rejects(
+    () => completeChat(config, "s", "u", noChoices),
+    (err) => err.status === 502 && /no completion/.test(err.detail),
+  );
+
+  // Timeout: a provider that never answers — the abort must become a 504.
+  const hanging = (url, init) =>
+    new Promise((_, reject) => {
+      init.signal.addEventListener("abort", () => {
+        const e = new Error("aborted");
+        e.name = "AbortError";
+        reject(e);
+      });
+    });
+  await assert.rejects(
+    () =>
+      completeChat(
+        { ...config, timeoutMs: 1 },
+        "s",
+        "u",
+        hanging,
+      ),
+    (err) => err.status === 504 && /timed out/.test(err.detail),
+  );
 });
