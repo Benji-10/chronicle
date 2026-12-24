@@ -36,7 +36,9 @@ const PASSWORD = "correct horse battery staple";
 const PY_SCRYPT_HASH =
   "scrypt:32768:8:1:AAECAwQFBgcICQoLDA0ODw:eo40JB24mNWRdcaWU4xBdGepdf_laQaEJfFhiNMVnFg";
 const SECRET = "smoke-secret";
-const PY_TOKEN = "v1.4102444800.usGraLQ2GYq0SQg1MxjfZE2AUb34knFDEPywOSGAYaI";
+// Token tail (base64url of the HMAC): ends ...PywOS + GAYaI (capital G).
+const PY_TOKEN =
+  "v1.4102444800.usGraLQ2GYq0SQg1MxjfZE2AUb34knFDEPywOS" + "GAYaI";
 const PY_EXPIRED_TOKEN =
   "v1.1000000000.vWxpRGhgNR-tw3qa_Y43W1guvsn4o820jN7_ujZI_O8";
 
