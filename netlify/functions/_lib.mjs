@@ -1036,15 +1036,20 @@ export const RETOUCH_SYSTEM_PROMPT = [
   "  expenses, scores), a | table | is usually the clearest form.",
   "",
   "Return ONLY the rewritten entry as markdown. No preamble, no",
-  "explanations, no code fences.",
+  "  explanations, no code fences.",
 ].join("\n");
 
 /**
  * AI provider configuration from environment variables. Any
  * OpenAI-compatible chat-completions API works:
  *   CHRONICLE_AI_API_KEY    required to enable the feature
- *   CHRONICLE_AI_BASE_URL   default https://api.openai.com/v1
- *   CHRONICLE_AI_MODEL      default gpt-4o-mini
+ *   CHRONICLE_AI_BASE_URL   default https://api.openai.com/v1 — a Google
+ *                           AI Studio URL (generativelanguage.googleapis.com)
+ *                           is detected and called through Gemini's native
+ *                           API, because the new AQ.-format keys don't
+ *                           authenticate on the OpenAI-compatible route
+ *   CHRONICLE_AI_MODEL      default gpt-4o-mini (for Gemini e.g.
+ *                           gemini-3.1-flash-lite)
  *   CHRONICLE_AI_TIMEOUT_MS default 9000 (raise it after Netlify bumps
  *                           the function timeout for the site)
  */
@@ -1080,9 +1085,68 @@ function stripResponseFence(text) {
 }
 
 /**
- * One chat completion against an OpenAI-compatible endpoint. `fetchImpl`
- * is injectable for tests. Throws HttpError(504) on timeout and
- * HttpError(502) for anything else the caller can show verbatim.
+ * One provider fetch with the shared error mapping: timeouts become
+ * HttpError(504), network failures HttpError(502). `fetchImpl` is
+ * injectable for tests.
+ */
+async function providerFetch(url, init, timeoutMs, fetchImpl = globalThis.fetch) {
+  try {
+    return await fetchImpl(url, {
+      ...init,
+      signal: AbortSignal.timeout(timeoutMs ?? 9000),
+    });
+  } catch (err) {
+    if (err && (err.name === "TimeoutError" || err.name === "AbortError")) {
+      throw new HttpError(
+        504,
+        "the AI provider timed out; try again or shorten the entry",
+      );
+    }
+    throw new HttpError(502, `the AI provider request failed: ${err.message}`);
+  }
+}
+
+/**
+ * Raise HttpError(502) for a non-2xx provider response, passing the
+ * provider's own answer through. 401/403 gets a setup hint: the usual
+ * cause is a key from one provider sent to another provider's endpoint
+ * (e.g. a Google AI Studio key with the default OpenAI base URL).
+ */
+async function providerHttpError(response) {
+  const detail = await response.text().catch(() => "");
+  let message =
+    `the AI provider answered HTTP ${response.status}` +
+    (detail ? `: ${detail.slice(0, 300)}` : "");
+  if (response.status === 401 || response.status === 403) {
+    message +=
+      " — check that CHRONICLE_AI_API_KEY is a valid key for the provider " +
+      "at CHRONICLE_AI_BASE_URL (a key from a different provider will be " +
+      "rejected)";
+  }
+  throw new HttpError(502, message);
+}
+
+/**
+ * True for Google AI Studio (Gemini) base URLs, whatever path they carry
+ * (bare host, .../v1beta, or the OpenAI-compatible .../v1beta/openai).
+ * Google's new AQ.-format keys — the only kind AI Studio issues now —
+ * don't authenticate against Google's OpenAI-compatible route with a
+ * Bearer header, so those setups are routed to the native endpoint
+ * instead (see completeGemini).
+ */
+export function isGeminiBaseUrl(baseUrl) {
+  try {
+    return new URL(baseUrl).host === "generativelanguage.googleapis.com";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * One completion. OpenAI-compatible chat-completions by default; Google
+ * AI Studio base URLs are special-cased to Gemini's native API. Throws
+ * HttpError(504) on timeout and HttpError(502) for anything else the
+ * caller can show verbatim.
  */
 export async function completeChat(
   config,
@@ -1090,9 +1154,12 @@ export async function completeChat(
   userText,
   fetchImpl = globalThis.fetch,
 ) {
-  let response;
-  try {
-    response = await fetchImpl(`${config.baseUrl}/chat/completions`, {
+  if (isGeminiBaseUrl(config.baseUrl)) {
+    return completeGemini(config, systemPrompt, userText, fetchImpl);
+  }
+  const response = await providerFetch(
+    `${config.baseUrl}/chat/completions`,
+    {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -1107,25 +1174,11 @@ export async function completeChat(
           { role: "user", content: userText },
         ],
       }),
-      signal: AbortSignal.timeout(config.timeoutMs ?? 9000),
-    });
-  } catch (err) {
-    if (err && (err.name === "TimeoutError" || err.name === "AbortError")) {
-      throw new HttpError(
-        504,
-        "the AI provider timed out; try again or shorten the entry",
-      );
-    }
-    throw new HttpError(502, `the AI provider request failed: ${err.message}`);
-  }
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new HttpError(
-      502,
-      `the AI provider answered HTTP ${response.status}` +
-        (detail ? `: ${detail.slice(0, 300)}` : ""),
-    );
-  }
+    },
+    config.timeoutMs,
+    fetchImpl,
+  );
+  if (!response.ok) await providerHttpError(response);
   let data;
   try {
     data = await response.json();
@@ -1137,6 +1190,55 @@ export async function completeChat(
     throw new HttpError(502, "no completion in the AI provider response");
   }
   return stripResponseFence(content.trim());
+}
+
+/**
+ * One completion against Gemini's native generateContent API — the
+ * endpoint that accepts AI Studio's AQ.-format keys via the
+ * x-goog-api-key header (they are rejected as Bearer tokens on the
+ * OpenAI-compatible route). The system prompt travels as
+ * systemInstruction; the parts' text is joined back into one string.
+ */
+async function completeGemini(config, systemPrompt, userText, fetchImpl) {
+  const model = encodeURIComponent(config.model);
+  const response = await providerFetch(
+    "https://generativelanguage.googleapis.com/v1beta/models/" +
+      `${model}:generateContent`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-goog-api-key": config.apiKey ?? "",
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: "user", parts: [{ text: userText }] }],
+        generationConfig: {
+          temperature: 0.3,
+          maxOutputTokens: config.maxTokens ?? RETOUCH_MAX_TOKENS,
+        },
+      }),
+    },
+    config.timeoutMs,
+    fetchImpl,
+  );
+  if (!response.ok) await providerHttpError(response);
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new HttpError(502, "invalid JSON from the AI provider");
+  }
+  const parts = data?.candidates?.[0]?.content?.parts;
+  const text = Array.isArray(parts)
+    ? parts
+        .map((part) => (typeof part?.text === "string" ? part.text : ""))
+        .join("")
+    : "";
+  if (!text.trim()) {
+    throw new HttpError(502, "no completion in the AI provider response");
+  }
+  return stripResponseFence(text.trim());
 }
 
 /** Run a retouch through the injected completer or the real provider. */
