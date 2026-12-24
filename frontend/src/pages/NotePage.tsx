@@ -61,6 +61,7 @@ export default function NotePage({ notes, theme, onNotesChanged }: NotePageProps
           onNotesChanged();
           navigate(`/note?path=${encodeURIComponent(newPath)}`);
         }}
+        onDeleted={() => navigate("/explore")}
       />
       <BacklinksPanel backlinks={backlinks} outgoing={outgoing} related={related} />
     </div>

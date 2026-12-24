@@ -21,6 +21,8 @@ interface NoteViewProps {
   onNotesChanged?: () => void;
   /** Open another note (Ctrl/Cmd+click on a wikilink in the editor). */
   onNavigate?: (path: string) => void;
+  /** Called after this note was deleted (the parent navigates away). */
+  onDeleted?: () => void;
 }
 
 /** What the Retouch flow keeps so it can be applied, or undone. */
@@ -68,6 +70,7 @@ export default function NoteView({
   onRenamed,
   onNotesChanged,
   onNavigate,
+  onDeleted,
 }: NoteViewProps) {
   const [text, setText] = useState("");
   const [savedAt, setSavedAt] = useState<string | null>(null);
@@ -294,10 +297,11 @@ export default function NoteView({
 
   /**
    * Create a missing destination note offered by wikilink autocomplete
-   * (spec §4.5). Bare names go to Inbox/, the natural collection point.
+   * (spec §4.5). Bare names go to Inbox/, the natural collection point;
+   * the target is the note reference — before any "|" alias or "#" anchor.
    */
   const createMissingNote = async (target: string): Promise<string | null> => {
-    const clean = target.replace(/\.md$/, "").trim();
+    const clean = target.replace(/\.md$/, "").split("#")[0].trim();
     if (!clean) return null;
     const notePath = clean.includes("/") ? `${clean}.md` : `Inbox/${clean}.md`;
     try {
@@ -306,6 +310,26 @@ export default function NoteView({
       return notePath.replace(/\.md$/, "");
     } catch {
       return null; // already exists or offline — link as typed
+    }
+  };
+
+  /** Delete this note (Explore/NotePage only — daily notes keep theirs). */
+  const removeNote = async () => {
+    const title = path.replace(/\.md$/, "");
+    if (
+      !window.confirm(
+        `Delete “${title}”? Links pointing to it will stop resolving.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      window.clearTimeout(timer.current);
+      await api.deleteNote(path);
+      onNotesChanged?.();
+      onDeleted?.();
+    } catch (err) {
+      setError((err as Error).message);
     }
   };
 
@@ -345,6 +369,11 @@ export default function NoteView({
           {allowRename && (
             <button type="button" className="linkbtn" onClick={() => void rename()}>
               Rename
+            </button>
+          )}
+          {onDeleted && (
+            <button type="button" className="linkbtn danger" onClick={() => void removeNote()}>
+              Delete
             </button>
           )}
           {aiEnabled && (
@@ -399,6 +428,47 @@ export default function NoteView({
           </span>
         </div>
       )}
+      <div
+        className="editor-toolbar"
+        role="toolbar"
+        aria-label="Formatting"
+      >
+        <button type="button" title="Bold (Ctrl/Cmd+B)" onClick={() => editorRef.current?.toggleWrap("**")}>
+          <strong>B</strong>
+        </button>
+        <button type="button" title="Italic (Ctrl/Cmd+I)" onClick={() => editorRef.current?.toggleWrap("*")}>
+          <em>I</em>
+        </button>
+        <button type="button" title="Strikethrough" onClick={() => editorRef.current?.toggleWrap("~~")}>
+          <s>S</s>
+        </button>
+        <span className="toolbar-sep" aria-hidden="true" />
+        <button type="button" title="Heading (cycles H1–H3)" onClick={() => editorRef.current?.cycleHeading()}>
+          H
+        </button>
+        <button type="button" title="Bullet list" onClick={() => editorRef.current?.toggleLinePrefix("- ")}>
+          •
+        </button>
+        <button type="button" title="Numbered list" onClick={() => editorRef.current?.toggleLinePrefix("1. ")}>
+          1.
+        </button>
+        <button type="button" title="Quote" onClick={() => editorRef.current?.toggleLinePrefix("> ")}>
+          &quot;
+        </button>
+        <button type="button" title="Inline code (Ctrl/Cmd+E)" onClick={() => editorRef.current?.toggleWrap("`")}>
+          &lt;/&gt;
+        </button>
+        <span className="toolbar-sep" aria-hidden="true" />
+        <button type="button" title="Horizontal rule" onClick={() => editorRef.current?.insert("---")}>
+          —
+        </button>
+        <button type="button" title="Wikilink (Ctrl/Cmd+K)" onClick={() => editorRef.current?.insertLink()}>
+          [[ ]]
+        </button>
+        <button type="button" title="Table" onClick={() => editorRef.current?.insertTable()}>
+          ⊞
+        </button>
+      </div>
       <div className="editor-shell">
         <Editor
           ref={editorRef}

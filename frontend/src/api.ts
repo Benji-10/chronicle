@@ -239,6 +239,12 @@ export const api = {
       "/api/notes/rename",
       jsonInit("POST", { old_path: oldPath, new_path: newPath }),
     ),
+  /** Delete a note (DELETE /api/note?path=…). Links to it stay as text. */
+  deleteNote: (path: string) =>
+    request<{ path: string }>(
+      `/api/note?path=${encodeURIComponent(path)}`,
+      { method: "DELETE" },
+    ),
   quickCapture: (
     text: string,
     destination?: string,

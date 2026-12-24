@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import BacklinksPanel from "../components/BacklinksPanel";
+import ContextMenu, { type MenuItem } from "../components/ContextMenu";
 import FolderTree from "../components/FolderTree";
 import NoteView from "../components/NoteView";
 import Statistics from "../components/Statistics";
 import Timeline from "../components/Timeline";
 import { api } from "../api";
+import { splitNoteHeader } from "../noteContent";
 import type {
   Backlink,
   NoteInfo,
@@ -13,6 +15,14 @@ import type {
   RelatedNote,
   TreeNode,
 } from "../types";
+
+/** Where the open actions menu is anchored (viewport coordinates). */
+interface MenuState {
+  kind: "note" | "folder";
+  path: string;
+  x: number;
+  y: number;
+}
 
 /** Top-level archive categories (spec §5.5), mirroring the folder skeleton. */
 const CATEGORIES = ["People", "Ideas", "Projects", "Activities", "Places", "Events"];
@@ -48,6 +58,7 @@ export default function Explore({ notes, theme, onNotesChanged }: ExploreProps) 
   const [related, setRelated] = useState<RelatedNote[]>([]);
   const [mentions, setMentions] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
+  const [menu, setMenu] = useState<MenuState | null>(null);
 
   useEffect(() => {
     api
@@ -114,6 +125,83 @@ export default function Explore({ notes, theme, onNotesChanged }: ExploreProps) 
     }
   };
 
+  /** New note with the folder pre-filled (the tree's folder menu). */
+  const createNoteIn = async (folder: string) => {
+    const prefix = folder ? `${folder}/` : "";
+    const path = window.prompt(
+      `New note path, relative to the archive (e.g. ${prefix}New note.md)`,
+      prefix,
+    );
+    if (!path) return;
+    try {
+      await api.createNote(path.trim());
+      onNotesChanged();
+      updateParams({ path: path.trim(), cat: null });
+      setError(null);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  /** Rename a note from the tree's menu. */
+  const renameFrom = async (path: string) => {
+    const newPath = window.prompt(
+      "New note path, relative to the archive",
+      path,
+    );
+    if (!newPath || newPath.trim() === path) return;
+    try {
+      const result = await api.renameNote(path, newPath.trim());
+      onNotesChanged();
+      if (selected === path) updateParams({ path: result.path });
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  /** Copy a note's body to "… copy.md" beside it, with fresh metadata. */
+  const duplicateNote = async (path: string) => {
+    try {
+      const detail = await api.note(path);
+      // createNote writes its own frontmatter, so only the body is copied.
+      const { body } = splitNoteHeader(detail.content, path);
+      const slash = path.lastIndexOf("/");
+      const folder = slash === -1 ? "" : `${path.slice(0, slash)}/`;
+      const stem = path.slice(folder.length).replace(/\.md$/, "");
+      const taken = new Set(notes.map((note) => note.path));
+      let candidate = `${folder}${stem} copy.md`;
+      let n = 2;
+      while (taken.has(candidate)) {
+        candidate = `${folder}${stem} copy ${n}.md`;
+        n += 1;
+      }
+      await api.createNote(candidate, body);
+      onNotesChanged();
+      updateParams({ path: candidate, cat: null });
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  /** Delete a note from the tree's menu (with confirmation). */
+  const deleteFrom = async (path: string) => {
+    const title = path.replace(/\.md$/, "");
+    if (
+      !window.confirm(
+        `Delete “${title}”? Links pointing to it will stop resolving.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await api.deleteNote(path);
+      onNotesChanged();
+      if (selected === path) updateParams({ path: null });
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
   const categoryNotes = useMemo(() => {
     if (!category) return [];
     const prefix = `${category}/`;
@@ -174,6 +262,12 @@ export default function Explore({ notes, theme, onNotesChanged }: ExploreProps) 
                 node={tree}
                 selectedPath={selected}
                 onSelect={(path) => updateParams({ path, cat: null })}
+                onNoteContext={(path, at) =>
+                  setMenu({ kind: "note", path, x: at.x, y: at.y })
+                }
+                onFolderContext={(path, at) =>
+                  setMenu({ kind: "folder", path, x: at.x, y: at.y })
+                }
               />
             ) : (
               <p className="muted">Loading…</p>
@@ -191,6 +285,8 @@ export default function Explore({ notes, theme, onNotesChanged }: ExploreProps) 
                   onBacklinks={setBacklinks}
                   onNotesChanged={onNotesChanged}
                   onRenamed={(newPath) => updateParams({ path: newPath })}
+                  onNavigate={(target) => updateParams({ path: target, cat: null })}
+                  onDeleted={() => updateParams({ path: null })}
                 />
                 <BacklinksPanel
                   backlinks={backlinks}
@@ -236,6 +332,38 @@ export default function Explore({ notes, theme, onNotesChanged }: ExploreProps) 
             )}
           </main>
         </div>
+      )}
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          onClose={() => setMenu(null)}
+          items={
+            menu.kind === "note"
+              ? ([
+                  {
+                    label: "Open",
+                    onClick: () => updateParams({ path: menu.path, cat: null }),
+                  },
+                  { label: "Rename…", onClick: () => void renameFrom(menu.path) },
+                  {
+                    label: "Duplicate",
+                    onClick: () => void duplicateNote(menu.path),
+                  },
+                  {
+                    label: "Delete",
+                    onClick: () => void deleteFrom(menu.path),
+                    danger: true,
+                  },
+                ] satisfies MenuItem[])
+              : ([
+                  {
+                    label: "New note here…",
+                    onClick: () => void createNoteIn(menu.path),
+                  },
+                ] satisfies MenuItem[])
+          }
+        />
       )}
     </div>
   );
