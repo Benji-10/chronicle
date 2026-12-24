@@ -223,6 +223,18 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
       markdown({ base: markdownLanguage }),
       // Long lines wrap instead of overflowing the editor horizontally.
       EditorView.lineWrapping,
+      // Prose, not code: re-enable the phone's autocorrect and the
+      // suggestion strip above the keyboard. CodeMirror hard-disables
+      // native text correction on its content DOM (autocorrect,
+      // autocapitalize, spellcheck and Apple's writingsuggestions are
+      // all off by default — it is a code editor); a journal wants them
+      // back on, so the mobile keyboard again fixes typos as you type.
+      EditorView.contentAttributes.of({
+        autocorrect: "on",
+        autocapitalize: "sentences",
+        spellcheck: "true",
+        writingsuggestions: "true",
+      }),
       // Obsidian-style live rendering of markdown on lines the cursor is
       // not on; the cursor's block always shows raw syntax.
       livePreview(),
