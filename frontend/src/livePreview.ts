@@ -2,15 +2,22 @@
 //
 // Blocks the cursor is NOT in render their markdown — headings grow, **bold**
 // loses its asterisks, [[wikilinks]] become plain links, list markers turn
-// into bullets. The block touched by the selection always shows the raw
-// syntax, exactly like Obsidian's live-preview mode, so typing never fights
-// the formatting. When the editor loses focus, everything renders.
+// into bullets, tables become real tables. The block touched by the
+// selection always shows the raw syntax, exactly like Obsidian's live-preview
+// mode, so typing never fights the formatting. When the editor loses focus,
+// everything renders.
 //
 // Markdown structure comes from the Lezer tree @codemirror/lang-markdown
 // already parses; wikilinks and task checkboxes are not in that grammar and
 // are matched per line with regexes instead.
+//
+// Tables are the one block that cannot render through the view plugin: a
+// plugin's decorations may not replace line breaks, and a real table needs
+// whole lines at once. Their block widgets come from a StateField instead
+// (state-field decorations may cross line boundaries).
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension, Range } from "@codemirror/state";
+import { StateField } from "@codemirror/state";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import {
   Decoration,
@@ -418,11 +425,274 @@ class LivePreviewPlugin {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Tables — block widgets, so they cannot come from the plugin above.
+
+type CellAlign = "left" | "center" | "right" | null;
+
+/** A rendered GFM table: one real <table>, shown for whole blocks at once. */
+class TableWidget extends WidgetType {
+  constructor(
+    private readonly header: string[],
+    private readonly rows: string[][],
+    private readonly aligns: CellAlign[],
+  ) {
+    super();
+  }
+
+  override eq(other: TableWidget): boolean {
+    return (
+      this.header.length === other.header.length &&
+      this.aligns.length === other.aligns.length &&
+      this.header.every((cell, i) => cell === other.header[i]) &&
+      this.aligns.every((align, i) => align === other.aligns[i]) &&
+      this.rows.length === other.rows.length &&
+      this.rows.every(
+        (row, i) =>
+          row.length === other.rows[i].length &&
+          row.every((cell, j) => cell === other.rows[i][j]),
+      )
+    );
+  }
+
+  override toDOM(): HTMLElement {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-md-table";
+    const table = document.createElement("table");
+    const head = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    this.header.forEach((text, i) => {
+      const th = document.createElement("th");
+      th.textContent = text;
+      if (this.aligns[i]) th.style.textAlign = this.aligns[i] as string;
+      headRow.appendChild(th);
+    });
+    head.appendChild(headRow);
+    table.appendChild(head);
+    if (this.rows.length > 0) {
+      const body = document.createElement("tbody");
+      for (const row of this.rows) {
+        const tr = document.createElement("tr");
+        // Pad to the header's width — GFM renders short rows with empty cells.
+        for (let i = 0; i < this.header.length; i += 1) {
+          const td = document.createElement("td");
+          td.textContent = row[i] ?? "";
+          if (this.aligns[i]) td.style.textAlign = this.aligns[i] as string;
+          tr.appendChild(td);
+        }
+        body.appendChild(tr);
+      }
+      table.appendChild(body);
+    }
+    wrap.appendChild(table);
+    return wrap;
+  }
+}
+
+/** `:---` / `---:` / `:---:` / `---` → the column's alignment. */
+function alignmentOf(cellText: string): CellAlign {
+  const trimmed = cellText.trim();
+  if (!/^:?-{3,}:?$/.test(trimmed)) return null;
+  const left = trimmed.startsWith(":");
+  const right = trimmed.endsWith(":");
+  if (left && right) return "center";
+  if (right) return "right";
+  if (left) return "left";
+  return null;
+}
+
+/** One cell of a table row: its text and where a click into it lands. */
+interface RowCell {
+  text: string;
+  /** Offset (within the line) of the first non-blank character. */
+  start: number;
+}
+
+/**
+ * Split a row line into its cells on unescaped pipes — the way GFM counts
+ * columns, so empty cells (`| |`) exist here even though the Lezer grammar
+ * emits no TableCell node for them. Blank outer segments are the row's
+ * leading/trailing pipe, not cells.
+ */
+function rowCells(line: string): RowCell[] {
+  const pipes: number[] = [];
+  let escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (escaped) {
+      escaped = false;
+    } else if (ch === "\\") {
+      escaped = true;
+    } else if (ch === "|") {
+      pipes.push(i);
+    }
+  }
+  if (pipes.length === 0) return [];
+  const segments: Array<[number, number]> = [[0, pipes[0]]];
+  for (let i = 0; i + 1 < pipes.length; i += 1) {
+    segments.push([pipes[i] + 1, pipes[i + 1]]);
+  }
+  segments.push([pipes[pipes.length - 1] + 1, line.length]);
+  const isBlank = (span: [number, number]) =>
+    line.slice(span[0], span[1]).trim() === "";
+  let first = 0;
+  let last = segments.length;
+  if (last > 1 && isBlank(segments[0])) first = 1;
+  if (last - 1 > first && isBlank(segments[last - 1])) last -= 1;
+  const cells: RowCell[] = [];
+  for (let i = first; i < last; i += 1) {
+    const [from, to] = segments[i];
+    const text = line.slice(from, to).trim();
+    const offset = line.slice(from, to).search(/\S/);
+    cells.push({ text, start: offset === -1 ? from : from + offset });
+  }
+  return cells;
+}
+
+interface ParsedTable {
+  header: string[];
+  rows: string[][];
+  aligns: CellAlign[];
+  /** Caret positions per row (header first), per cell — for click-to-edit. */
+  cellRows: number[][];
+}
+
+/** Header cells, body rows, alignments and caret positions of a Table node. */
+function parseTable(state: EditorState, node: SyntaxNode): ParsedTable | null {
+  let headerNode: SyntaxNode | null = null;
+  let delimiterNode: SyntaxNode | null = null;
+  const rowNodes: SyntaxNode[] = [];
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child.name === "TableHeader") headerNode = child;
+    else if (child.name === "TableDelimiter") delimiterNode = child;
+    else if (child.name === "TableRow") rowNodes.push(child);
+  }
+  if (!headerNode || !delimiterNode) return null;
+  const headerLine = state.doc.lineAt(headerNode.from);
+  const delimiterLine = state.doc.lineAt(delimiterNode.from);
+  const header = rowCells(headerLine.text);
+  if (header.length === 0) return null;
+  const aligns = rowCells(delimiterLine.text).map((cell) =>
+    alignmentOf(cell.text),
+  );
+  const rows: string[][] = [];
+  const cellRows: number[][] = [header.map((cell) => headerLine.from + cell.start)];
+  for (const rowNode of rowNodes) {
+    const line = state.doc.lineAt(rowNode.from);
+    const cells = rowCells(line.text);
+    rows.push(cells.map((cell) => cell.text));
+    cellRows.push(cells.map((cell) => line.from + cell.start));
+  }
+  return {
+    header: header.map((cell) => cell.text),
+    rows,
+    aligns,
+    cellRows,
+  };
+}
+
+/**
+ * One block-widget decoration per Table the selection is outside of.
+ * Built in the StateField below — the view plugin may not provide block
+ * decorations.
+ */
+function buildTableDecorations(state: EditorState): DecorationSet {
+  const active = new Set<number>();
+  for (const range of state.selection.ranges) {
+    const first = state.doc.lineAt(range.from).number;
+    const last = state.doc.lineAt(range.to).number;
+    for (let n = first; n <= last; n += 1) active.add(n);
+  }
+  const tree = ensureSyntaxTree(state, state.doc.length) ?? syntaxTree(state);
+  const ranges: Range<Decoration>[] = [];
+  const visit = (node: SyntaxNode): void => {
+    if (node.name === "Table") {
+      const firstLine = state.doc.lineAt(node.from);
+      const lastLine = state.doc.lineAt(Math.max(node.from, node.to - 1));
+      let isActive = false;
+      for (let n = firstLine.number; n <= lastLine.number; n += 1) {
+        if (active.has(n)) {
+          isActive = true;
+          break;
+        }
+      }
+      if (!isActive) {
+        const parsed = parseTable(state, node);
+        if (parsed) {
+          // A block replace spans from the start of its first line to the
+          // start of the line after it (or the end of the document).
+          const end =
+            lastLine.to >= state.doc.length
+              ? state.doc.length
+              : lastLine.to + 1;
+          ranges.push(
+            Decoration.replace({
+              block: true,
+              widget: new TableWidget(parsed.header, parsed.rows, parsed.aligns),
+            }).range(firstLine.from, end),
+          );
+        }
+      }
+      return; // the widget replaces the whole block (or the cursor is in it)
+    }
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      visit(child);
+    }
+  };
+  visit(tree.topNode);
+  return Decoration.set(ranges, true);
+}
+
+const tableField = StateField.define<DecorationSet>({
+  create: buildTableDecorations,
+  update(value, tr) {
+    if (!tr.docChanged && !tr.selection) return value;
+    return buildTableDecorations(tr.state);
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+/**
+ * Caret positions for the rendered table around `tablePos`: one array
+ * per row (header first), one entry per cell — the DOM order of the
+ * rendered <th>/<td> elements. `tablePos` is wherever posAtCoords maps a
+ * click inside the widget — the block's start or end boundary — so the
+ * table is matched by distance, not by exact tree resolution.
+ */
+export function tableCellRows(state: EditorState, tablePos: number): number[][] {
+  const tree = ensureSyntaxTree(state, state.doc.length) ?? syntaxTree(state);
+  let target: SyntaxNode | null = null;
+  let best = Infinity;
+  tree.iterate({
+    from: 0,
+    to: state.doc.length,
+    enter: (node) => {
+      if (node.name !== "Table") return true;
+      const distance =
+        tablePos < node.from
+          ? node.from - tablePos
+          : tablePos > node.to
+            ? tablePos - node.to
+            : 0;
+      if (distance < best) {
+        best = distance;
+        target = node.node;
+      }
+      return false; // do not descend into tables
+    },
+  });
+  if (!target || best > 1) return [];
+  return parseTable(state, target)?.cellRows ?? [];
+}
+
 /** Add to the editor's extensions to render markdown as you type. */
 export function livePreview(): Extension[] {
   return [
     ViewPlugin.fromClass(LivePreviewPlugin, {
       decorations: (plugin) => plugin.decorations,
     }),
+    // Table widgets are block decorations, which the plugin may not
+    // provide — they come from this state field instead.
+    tableField,
   ];
 }
