@@ -120,8 +120,8 @@ review step. Entries over 16 000 characters are refused with a 413.
   which is a localhost convenience and unsafe on a published URL.
 - Login is throttled at 10 failures / 15 minutes per client, in memory per
   warm function instance (best effort, as on the single-process Python host).
-- Sessions are stateless HMAC tokens, exactly like `auth.py`: logout clears the
-  cookie; an already-issued token cannot be revoked server-side.
+- Sessions are stateless HMAC tokens, exactly like `auth.py`: logout clears
+  the cookie; an already-issued token cannot be revoked server-side.
 - `DATABASE_URL` lives only in the function environment. The frontend never
   sees it.
 
