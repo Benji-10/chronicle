@@ -13,6 +13,8 @@ if [ ! -d node_modules ]; then
   npm install --no-audit --no-fund
 fi
 
-npm test --silent
+# The suite is dependency-free (the Neon client is imported lazily by the
+# function itself, never by the tests) — plain `node --test`, Node 20+.
+node --test test/functions.test.mjs
 
 echo "PASS: stopgap backend smoke test"

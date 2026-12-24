@@ -249,7 +249,7 @@ is connected. The "Powered by Netlify" badge is hidden by the app stylesheet;
 it can also be switched off in the Netlify UI (Project configuration →
 General → Powered by Netlify badge) where the plan allows.
 
-A fourth option now exists: the **stopgap backend** ([docs/STOPGAP.md](docs/STOPGAP.md)) — the same Netlify site runs a small serverless API (`netlify/functions/`) backed by a free-tier Neon Postgres table, so the deployed app stores and syncs notes today: sign-in gate, daily notes, editing, quick capture with offline replay, links and stats all work, single-user as designed; search, research and photographs stay on the full Phase 2 backend. Both backends speak the same REST contract and the same auth scheme, so the VM can take over (or not) without frontend changes.
+A fourth option now exists: the **stopgap backend** ([docs/STOPGAP.md](docs/STOPGAP.md)) — the same Netlify site runs a small serverless API (`netlify/functions/`) backed by a free-tier Neon Postgres table, so the deployed app stores and syncs notes today: sign-in gate, daily notes, editing, quick capture with offline replay, links and stats all work, single-user as designed; search, research and photographs stay on the full Phase 2 backend. Both backends speak the same REST contract and the same auth scheme, so the VM can take over (or not) without frontend changes. It also hosts an optional **AI retouch** action in the editor (`POST /api/ai/retouch`): write the day as rough bullets, then let an OpenAI-compatible provider rewrite them into prose with proper markdown — always shown for review before anything is applied (see docs/STOPGAP.md).
 
 ### Pointing the frontend at a different backend
 

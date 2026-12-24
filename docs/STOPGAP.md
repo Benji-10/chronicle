@@ -22,6 +22,7 @@ changes.
 | Quick capture + offline queue replay (`spec §5.6`) | works — the queue that exists today in the browser drains automatically |
 | Notes list, folder tree, backlinks, broken links, related notes | works (same resolution order: path → alias → unique bare name) |
 | Explore statistics (streaks, words, mentions, top links) | works |
+| AI retouch (rewrite rough notes into good prose) | **optional** — works once `CHRONICLE_AI_API_KEY` is set; the button stays hidden otherwise |
 | Search (BM25), Research mode | **not implemented** — returns an honest 501; they stay on the Phase 2 stack |
 | Attachments, photographs, Takeout import | **not implemented** — 501; media lives in `Attachments/` on the VM |
 
@@ -58,6 +59,33 @@ changes.
    ```bash
    scripts/smoke_stopgap.sh        # unit tests: router, auth, semantics, parity vectors
    ```
+
+## AI retouch (optional)
+
+The editor's **Retouch** button sends the entry you are writing to
+`POST /api/ai/retouch`; the function rewrites it through an
+OpenAI-compatible chat-completions provider — bullet fragments become
+paragraphs, repeated values become tables, spelling and grammar are fixed —
+while staying faithful to what you actually wrote. The rewrite opens in a
+review panel first (Apply / Cancel / Esc), and after applying an **Undo**
+stays in the footer until you edit further. Only the visible body is ever
+sent; frontmatter and the daily date heading never leave the note.
+
+The feature is off until a key is configured (the button simply stays
+hidden). Add, then redeploy:
+
+| Variable | Value |
+| ----- | ----- |
+| `CHRONICLE_AI_API_KEY` | provider API key — required to enable |
+| `CHRONICLE_AI_MODEL` | default `gpt-4o-mini` |
+| `CHRONICLE_AI_BASE_URL` | default `https://api.openai.com/v1` — point it at Groq, OpenRouter, Together, a local gateway, … anything speaking the OpenAI chat-completions shape |
+| `CHRONICLE_AI_TIMEOUT_MS` | default `9000` — Netlify cuts synchronous functions at ~10 s; raise this only after Netlify support bumps the site's function timeout (max 26 s) |
+
+The system prompt (see `RETOUCH_SYSTEM_PROMPT` in `netlify/functions/_lib.mjs`)
+instructs the model to preserve every fact, `[[wikilink]]` and heading, and
+to answer only with the rewritten markdown — but a language model can
+still make mistakes, which is exactly why nothing is applied without the
+review step. Entries over 16 000 characters are refused with a 413.
 
 ## Security notes
 
