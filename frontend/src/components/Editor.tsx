@@ -371,7 +371,7 @@ function cycleHeading(view: CMView): boolean {
   const level = current ? current[1].length : 0;
   const next = level >= 3 ? 0 : level + 1;
   const stripped = line.text.replace(/^#{1,6}[ \t]+/, "");
-  const insert = next === 0 ? stripped : `#".repeat(next)} ${stripped}`;
+  const insert = next === 0 ? stripped : `${"#".repeat(next)} ${stripped}`;
   view.dispatch({
     changes: { from: line.from, to: line.to, insert },
     selection: { anchor: line.from + insert.length },
