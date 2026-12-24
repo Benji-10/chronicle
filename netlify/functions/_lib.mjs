@@ -819,7 +819,7 @@ async function updateLinksAfterRename(repo, oldRel, newRel) {
       const suffix =
         (anchor ? `#${anchor}` : "") + (alias ? `|${alias}` : "");
       if (norm === oldTarget) {
-        touched = true;
+ touched = true;
         return `[[${newTarget}${suffix}]]`;
       }
       if (bareLinksSafe && norm === oldName) {
@@ -1036,7 +1036,7 @@ export const RETOUCH_SYSTEM_PROMPT = [
   "  expenses, scores), a | table | is usually the clearest form.",
   "",
   "Return ONLY the rewritten entry as markdown. No preamble, no",
-  "  explanations, no code fences.",
+  "explanations, no code fences.",
 ].join("\n");
 
 /**
