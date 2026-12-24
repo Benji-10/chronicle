@@ -24,6 +24,8 @@ import {
   issueToken,
   makeSqlRepo,
   readAuthConfig,
+  readAiConfig,
+  RETOUCH_SYSTEM_PROMPT,
   verifyToken,
 } from "../_lib.mjs";
 
@@ -34,7 +36,7 @@ const PASSWORD = "correct horse battery staple";
 const PY_SCRYPT_HASH =
   "scrypt:32768:8:1:AAECAwQFBgcICQoLDA0ODw:eo40JB24mNWRdcaWU4xBdGepdf_laQaEJfFhiNMVnFg";
 const SECRET = "smoke-secret";
-const PY_TOKEN = "v1.4102444800.usGraLQ2GYq0SQg1MxjfZE2AUb34knFDEPywOSGAYaI";
+const PY_TOKEN = "v1.4102444800.usGraLQ2GYq0SQg1MxjfZE2AUb34knFDEPywOSgAYaI";
 const PY_EXPIRED_TOKEN =
   "v1.1000000000.vWxpRGhgNR-tw3qa_Y43W1guvsn4o820jN7_ujZI_O8";
 
@@ -113,13 +115,14 @@ function makeReq(method, path, options = {}) {
   });
 }
 
-function makeCaller(repo, auth = baseAuth()) {
+function makeCaller(repo, auth = baseAuth(), ai) {
   return async function call(method, path, options = {}) {
     const res = await handleApi(makeReq(method, path, options), {
       repo,
       auth,
       now: NOW,
       context: { ip: "203.0.113.1" },
+      ai: options.ai ?? ai,
     });
     const text = await res.text();
     let body = null;
@@ -996,5 +999,87 @@ describe("repository schema bootstrap", () => {
     const afterBootstrap = statements.length;
     await repo.getNote("Daily/2026/12/2026-12-17.md");
     assert.equal(statements.length, afterBootstrap + 1); // no re-bootstrap
+  });
+});
+
+// ---------------------------------------------------------------------------
+// AI retouch — POST /ai/retouch, GET /ai/ai-status gate
+
+describe("AI retouch endpoints", () => {
+  let repo;
+  let call;
+  let cookie;
+
+  beforeEach(async () => {
+    repo = makeRepo();
+    call = makeCaller(repo);
+    cookie = await signIn(call);
+  });
+
+  it("reports disabled until a provider is configured (and stays gated)", async () => {
+    const gated = await call("GET", "/api/ai/status");
+    assert.equal(gated.status, 401);
+
+    const status = await call("GET", "/api/ai/status", {
+      cookie,
+      ai: readAiConfig({}),
+    });
+    assert.equal(status.status, 200);
+    assert.deepEqual(status.body, { enabled: false, model: null });
+  });
+
+  it("answers 503 with setup guidance when unconfigured", async () => {
+    const res = await call("POST", "/api/ai/retouch", {
+      cookie,
+      ai: readAiConfig({}),
+      body: { text: "hello" },
+    });
+    assert.equal(res.status, 503);
+    assert.match(res.body.detail, /CHRONICLE_AI_API_KEY/);
+  });
+
+  it("rewrites through the injected provider with the faithfulness prompt", async () => {
+    let captured = null;
+    const ai = {
+      async complete(system, user) {
+        captured = { system, user };
+        return "Rewritten prose.";
+      },
+      model: "mini-test",
+    };
+    const res = await call("POST", "/api/ai/retouch", {
+      cookie,
+      ai,
+      body: { text: "raw notes" },
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, { text: "Rewritten prose.", model: "mini-test" });
+    assert.equal(captured.system, RETOUCH_SYSTEM_PROMPT);
+    assert.equal(captured.user, "raw notes");
+  });
+
+  it("validates the text field (400/413) without calling the provider", async () => {
+    let called = 0;
+    const ai = {
+      async complete() {
+        called += 1;
+        return "x";
+      },
+    };
+    const missing = await call("POST", "/api/ai/retouch", {
+      cookie,
+      ai,
+      body: {},
+    });
+    assert.equal(missing.status, 400);
+    assert.equal(called, 0);
+
+    const tooLong = await call("POST", "/api/ai/retouch", {
+      cookie,
+      ai,
+      body: { text: "y".repeat(20000) },
+    });
+    assert.equal(tooLong.status, 413);
+    assert.equal(called, 0);
   });
 });
