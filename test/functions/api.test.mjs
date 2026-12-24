@@ -69,6 +69,9 @@ function makeFakeRepo(seed = []) {
       notes.delete(oldPath);
       notes.set(newPath, content);
     },
+    async deleteNote(path) {
+      notes.delete(path);
+    },
     async countRecentFailures(ip, windowSeconds) {
       return failures.filter((f) => f.ip === ip && clock - f.at < windowSeconds)
         .length;
@@ -172,7 +175,8 @@ test("unknown paths give a JSON 404; wrong methods give 405 (signed in)", async 
   assert.equal(missing.status, 404);
   assert.deepEqual(missing.json, { detail: "Not Found" });
 
-  const wrong = await callSigned("DELETE", "/api/note?path=Daily/x.md");
+  // DELETE /note is a real route now (note deletion); PATCH stays wrong.
+  const wrong = await callSigned("PATCH", "/api/note?path=Daily/x.md");
   assert.equal(wrong.status, 405);
   assert.deepEqual(wrong.json, { detail: "Method Not Allowed" });
 });
@@ -472,6 +476,72 @@ test("create → read → save → conflict → rename", async () => {
     repo: session.repo,
   });
   assert.equal(missing.status, 404);
+});
+
+test("delete removes the note; links to it become broken", async () => {
+  const session = await signed();
+  const req = (method, path, body) =>
+    json(method, path, body, { headers: session.headers, repo: session.repo });
+
+  await req("POST", "/api/notes", { path: "People/Quynn.md", content: "# Quynn" });
+  await req("POST", "/api/notes", {
+    path: "Daily/2027/01/2027-01-15.md",
+    content: "Coffee with [[Quynn]].",
+  });
+
+  // Deleting requires a session, like every other note route.
+  const anonymous = await call(
+    "DELETE",
+    "/api/note?path=" + encodeURIComponent("People/Quynn.md"),
+  );
+  assert.equal(anonymous.status, 401);
+
+  const removed = await call(
+    "DELETE",
+    "/api/note?path=" + encodeURIComponent("People/Quynn.md"),
+    { headers: session.headers, repo: session.repo },
+  );
+  assert.equal(removed.status, 200);
+  assert.deepEqual(removed.json, { path: "People/Quynn.md" });
+
+  const gone = await call(
+    "GET",
+    "/api/note?path=" + encodeURIComponent("People/Quynn.md"),
+    { headers: session.headers, repo: session.repo },
+  );
+  assert.equal(gone.status, 404);
+
+  const listing = await call("GET", "/api/notes", {
+    headers: session.headers,
+    repo: session.repo,
+  });
+  assert.equal(
+    listing.json.some((note) => note.path === "People/Quynn.md"),
+    false,
+  );
+
+  // The wikilink that pointed at it stays as written and is reported.
+  const broken = await call("GET", "/api/broken-links", {
+    headers: session.headers,
+    repo: session.repo,
+  });
+  assert.deepEqual(broken.json, [
+    { source: "Daily/2027/01/2027-01-15.md", target: "Quynn" },
+  ]);
+
+  const missing = await call(
+    "DELETE",
+    "/api/note?path=" + encodeURIComponent("People/Quynn.md"),
+    { headers: session.headers, repo: session.repo },
+  );
+  assert.equal(missing.status, 404);
+
+  const notMarkdown = await call(
+    "DELETE",
+    "/api/note?path=People/Quynn.txt",
+    { headers: session.headers, repo: session.repo },
+  );
+  assert.equal(notMarkdown.status, 400);
 });
 
 test("path traversal and bad paths are refused", async () => {

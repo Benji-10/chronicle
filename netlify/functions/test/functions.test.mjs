@@ -91,6 +91,10 @@ function makeRepo() {
       notes.delete(oldPath);
       notes.set(newPath, content);
     },
+    async deleteNote(path) {
+      if (!notes.has(path)) throw new Error(`missing note: ${path}`);
+      notes.delete(path);
+    },
     async countRecentFailures(ip, windowSeconds) {
       const cutoff = Date.now() - windowSeconds * 1000;
       return failures.filter((f) => f.ip === ip && f.at >= cutoff).length;
@@ -623,6 +627,61 @@ describe("notes", () => {
     assert.deepEqual(Object.keys(tree.body.children).sort(), ["People", "Projects"]);
     assert.equal(tree.body.children.People.notes.length, 2);
     assert.equal(tree.body.children.People.path, "People");
+  });
+
+  it("deletes a note; its wikilinks become broken links", async () => {
+    await call("POST", "/api/notes", {
+      cookie,
+      body: { path: "People/Quynn.md", content: "# Quynn" },
+    });
+    await call("POST", "/api/notes", {
+      cookie,
+      body: { path: "Journal/Day.md", content: "Coffee with [[Quynn]]." },
+    });
+
+    const anonymous = await makeCaller(repo)(
+      "DELETE",
+      "/api/note?path=" + encodeURIComponent("People/Quynn.md"),
+    );
+    assert.equal(anonymous.status, 401);
+
+    const removed = await call(
+      "DELETE",
+      "/api/note?path=" + encodeURIComponent("People/Quynn.md"),
+      { cookie },
+    );
+    assert.equal(removed.status, 200);
+    assert.deepEqual(removed.body, { path: "People/Quynn.md" });
+
+    const gone = await call(
+      "GET",
+      "/api/note?path=" + encodeURIComponent("People/Quynn.md"),
+      { cookie },
+    );
+    assert.equal(gone.status, 404);
+
+    const listing = await call("GET", "/api/notes", { cookie });
+    assert.equal(
+      listing.body.some((note) => note.path === "People/Quynn.md"),
+      false,
+    );
+
+    const broken = await call("GET", "/api/broken-links", { cookie });
+    assert.deepEqual(broken.body, [
+      { source: "Journal/Day.md", target: "Quynn" },
+    ]);
+
+    const again = await call(
+      "DELETE",
+      "/api/note?path=" + encodeURIComponent("People/Quynn.md"),
+      { cookie },
+    );
+    assert.equal(again.status, 404);
+
+    const notMarkdown = await call("DELETE", "/api/note?path=People/Quynn.txt", {
+      cookie,
+    });
+    assert.equal(notMarkdown.status, 400);
   });
 });
 
