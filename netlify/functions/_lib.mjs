@@ -819,7 +819,7 @@ async function updateLinksAfterRename(repo, oldRel, newRel) {
       const suffix =
         (anchor ? `#${anchor}` : "") + (alias ? `|${alias}` : "");
       if (norm === oldTarget) {
- touched = true;
+        touched = true;
         return `[[${newTarget}${suffix}]]`;
       }
       if (bareLinksSafe && norm === oldName) {
