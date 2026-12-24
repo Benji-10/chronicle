@@ -18,7 +18,7 @@ changes.
 | ----- | ----- |
 | Sign-in gate (password, scrypt + signed cookie) | full parity with `backend/chronicle/auth.py` — the same `CHRONICLE_PASSWORD_HASH` value works on both |
 | Journal (daily notes, template, client-date capture) | works |
-| Note read / edit / create / rename (with link rewriting) | works |
+| Note read / edit / create / rename (with link rewriting) / delete | works |
 | Quick capture + offline queue replay (`spec §5.6`) | works — the queue that exists today in the browser drains automatically |
 | Notes list, folder tree, backlinks, broken links, related notes | works (same resolution order: path → alias → unique bare name) |
 | Explore statistics (streaks, words, mentions, top links) | works |
@@ -95,7 +95,7 @@ The function detects the Google host and calls Gemini's *native*
 Studio's new AQ.-format keys — the only kind it issues now — don't
 authenticate as `Authorization: Bearer` on the OpenAI-compatible route
 (a Google-side issue), while the native endpoint accepts them via the
-`x-goog-api-key` header. The URL Google's own docs suggest for OpenAI
+`x-goog-api-key` header. The URL Google's own docs suggests for OpenAI
 clients (`…/v1beta/openai/`) works here too — the host alone selects the
 native route.
 
@@ -120,8 +120,8 @@ review step. Entries over 16 000 characters are refused with a 413.
   which is a localhost convenience and unsafe on a published URL.
 - Login is throttled at 10 failures / 15 minutes per client, in memory per
   warm function instance (best effort, as on the single-process Python host).
-- Sessions are stateless HMAC tokens, exactly like `auth.py`: logout clears
-  the cookie; an already-issued token cannot be revoked server-side.
+- Sessions are stateless HMAC tokens, exactly like `auth.py`: logout clears the
+  cookie; an already-issued token cannot be revoked server-side.
 - `DATABASE_URL` lives only in the function environment. The frontend never
   sees it.
 
