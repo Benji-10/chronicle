@@ -263,6 +263,73 @@ export const api = {
   graph: () => request<GraphData>("/api/graph"),
   search: (query: string) =>
     request<SearchHit[]>(`/api/search?q=${encodeURIComponent(query)}`),
+  /** Whether the AI retouch is configured server-side (hides the button). */
+  aiStatus: () =>
+    request<{ enabled: boolean; model: string | null }>("/api/ai/status"),
+  /**
+   * AI retouch (POST /api/ai/retouch): the server rewrites the entry body
+   * through an OpenAI-compatible provider. Kept out of request() because
+   * LLM calls are slow: the long timeout and the platform's function
+   * timeout need their own error wording, not the generic network message.
+   */
+  retouch: async (text: string): Promise<{ text: string; model: string | null }> => {
+    let response: Response;
+    try {
+      response = await fetch(`${apiBase()}/api/ai/retouch`, {
+        ...jsonInit("POST", { text }),
+        // Retouches finish in a few seconds; 45 s only catches a stuck
+        // request (the function itself gives up at ~9 s with a JSON error).
+        signal: AbortSignal.timeout(45000),
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "TimeoutError") {
+        throw new ApiError(
+          "The retouch is taking unusually long — try again, or shorten the entry.",
+          "network",
+        );
+      }
+      throw new ApiError(UNREACHABLE, "network");
+    }
+    if (response.status === 502 || response.status === 504) {
+      // A cut-off function (Netlify's synchronous limit) answers with a
+      // proxy error page, not the API's JSON — translate for the user.
+      const parsed = (await response.json().catch(() => null)) as {
+        detail?: unknown;
+      } | null;
+      const detail =
+        parsed && typeof parsed.detail === "string"
+          ? parsed.detail
+          : "The AI rewrite took too long and was cut off — try again, or shorten the entry.";
+      throw new ApiError(detail, "http", response.status);
+    }
+    if (response.status === 401) {
+      throw new ApiError("Not signed in.", "auth", 401);
+    }
+    const contentType = response.headers.get("content-type") ?? "";
+    if (!contentType.toLowerCase().includes("application/json")) {
+      throw new ApiError(UNREACHABLE, "protocol");
+    }
+    if (!response.ok) {
+      const body = (await response.json().catch(() => null)) as {
+        detail?: unknown;
+        text?: unknown;
+      } | null;
+      const detail =
+        body && typeof body.detail === "string" ? body.detail : `HTTP ${response.status}`;
+      throw new ApiError(detail, "http", response.status);
+    }
+    const parsed = (await response.json().catch(() => null)) as {
+      text?: unknown;
+      model?: unknown;
+    } | null;
+    if (!parsed || typeof parsed.text !== "string") {
+      throw new ApiError(UNREACHABLE, "protocol");
+    }
+    return {
+      text: parsed.text,
+      model: typeof parsed.model === "string" ? parsed.model : null,
+    };
+  },
   /** Research mode (spec §6.4): evidence-first answers with citations. */
   research: (query: string) =>
     request<ResearchResult>(
