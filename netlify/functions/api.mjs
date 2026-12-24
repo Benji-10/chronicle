@@ -18,11 +18,17 @@
  *   CHRONICLE_AI_API_KEY        provider API key (the feature stays off
  *                               and the button hidden until this is set)
  *   CHRONICLE_AI_MODEL          default "gpt-4o-mini"
- *   CHRONICLE_AI_BASE_URL       default "https://api.openai.com/v1"
+ *   CHRONICLE_AI_BASE_URL       default "https://api.openai.com/v1"; a
+ *                               Google AI Studio URL (host
+ *                               generativelanguage.googleapis.com) is
+ *                               detected and routed through Gemini's
+ *                               native API, since the new AQ.-format
+ *                               keys don't Bearer-authenticate on the
+ *                               OpenAI-compatible route
  *   CHRONICLE_AI_TIMEOUT_MS     default 9000 (sync functions are cut at
  *                               ~10 s unless Netlify raises the limit)
  *
- * All logic lives in _lib.mjs; this file only binds the platform pieces.
+ * All logic lives in _lib.mjs; this file only binds the platform parts.
  */
 
 import {
