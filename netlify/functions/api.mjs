@@ -28,7 +28,7 @@
  *   CHRONICLE_AI_TIMEOUT_MS     default 9000 (sync functions are cut at
  *                               ~10 s unless Netlify raises the limit)
  *
- * All logic lives in _lib.mjs; this file only binds the platform parts.
+ * All logic lives in _lib.mjs; this file only binds the platform pieces.
  */
 
 import {
