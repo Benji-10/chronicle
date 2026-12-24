@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../api";
 import Editor, { type EditorHandle } from "./Editor";
+import { renderMarkdown } from "../markdown";
 import { formatCreated, joinNoteHeader, splitNoteHeader } from "../noteContent";
 import type { Backlink, NoteDetail, NoteInfo } from "../types";
 
@@ -22,6 +23,18 @@ interface NoteViewProps {
   onNavigate?: (path: string) => void;
 }
 
+/** What the Retouch flow keeps so it can be applied, or undone. */
+interface RetouchUndo {
+  /** The text before the rewrite was applied. */
+  before: string;
+  /** The applied rewrite — any later manual edit retires the undo. */
+  after: string;
+}
+
+function countWords(text: string): number {
+  return text.trim() ? text.trim().split(/\s+/).length : 0;
+}
+
 /**
  * A single note: loads content, debounced autosave (spec §5.3), word count
  * and save indicator.
@@ -36,6 +49,13 @@ interface NoteViewProps {
  * heading — is metadata, not prose: the editor shows and edits only the
  * body, and saves re-attach the header byte-for-byte (noteContent.ts), so
  * titles, `updated:` patching and heading links keep working unchanged.
+ *
+ * AI retouch: the toolbar can send the visible body to the backend, which
+ * rewrites it through an OpenAI-compatible provider. The rewrite is never
+ * applied sight-unseen — it opens in a review panel (rendered markdown,
+ * word delta, Apply/Cancel), and applying keeps an undo for as long as the
+ * text is untouched afterwards. The hidden header is never sent, so
+ * frontmatter and the daily date heading survive rewrites byte-for-byte.
  */
 export default function NoteView({
   path,
@@ -57,10 +77,21 @@ export default function NoteView({
   const [status, setStatus] = useState<string | null>(null);
   const [attaching, setAttaching] = useState(false);
   const [created, setCreated] = useState<string | null>(null);
+  /** Whether the backend has an AI provider configured (Retouch button). */
+  const [aiEnabled, setAiEnabled] = useState(false);
+  /** A rewrite awaiting review; the editor is covered while set. */
+  const [proposed, setProposed] = useState<string | null>(null);
+  const [retouching, setRetouching] = useState(false);
+  const [retouchUndo, setRetouchUndo] = useState<RetouchUndo | null>(null);
   const loadedPath = useRef("");
   const latest = useRef("");
   /** Hidden metadata prefix (frontmatter + template date heading). */
   const header = useRef("");
+  /** The body the last retouch was generated from (undo target). */
+  const retouchBefore = useRef("");
+  /** Bumped whenever fresh server content lands (load/reload), so an
+   * in-flight retouch of superseded text is discarded instead of applied. */
+  const retouchSeq = useRef(0);
   const expectedUpdated = useRef<string | undefined>(undefined);
   const timer = useRef<number | undefined>(undefined);
   const loadRef = useRef(load);
@@ -83,6 +114,11 @@ export default function NoteView({
     setConflict(null);
     setError(null);
     setLoading(false);
+    // Fresh server content supersedes any rewrite being reviewed or
+    // requested — applying it would silently replace the loaded text.
+    setProposed(null);
+    setRetouchUndo(null);
+    retouchSeq.current += 1;
     onLoaded?.(detail);
     onBacklinks?.(detail.backlinks);
   };
@@ -97,6 +133,19 @@ export default function NoteView({
     setError(null);
     setConflict(null);
     setLoading(true);
+    // Switching notes discards any pending rewrite and its undo — they
+    // belong to the previous note's body.
+    setProposed(null);
+    setRetouchUndo(null);
+    // Probe the AI provider once per mount: the Retouch button only appears
+    // when the backend reports one is configured. Failure (e.g. offline)
+    // just leaves the feature hidden — nothing to surface for a hidden button.
+    api
+      .aiStatus()
+      .then((info) => {
+        if (!cancelled) setAiEnabled(info.enabled);
+      })
+      .catch(() => undefined);
     const fetchNote = loadRef.current ? loadRef.current() : api.note(path);
     fetchNote
       .then((detail) => {
@@ -167,6 +216,68 @@ export default function NoteView({
       .catch((err: Error) => setError(err.message));
   };
 
+  /**
+   * Send the visible body for an AI rewrite. The hidden header never
+   * leaves the browser; only `text` (what the editor shows) is rewritten,
+   * and nothing changes until the proposal is applied.
+   */
+  const startRetouch = () => {
+    if (!text.trim() || retouching) return;
+    retouchBefore.current = text;
+    const seq = retouchSeq.current;
+    setRetouching(true);
+    setStatus(null);
+    setError(null);
+    api
+      .retouch(text)
+      .then((result) => {
+        if (!result.text.trim()) {
+          throw new Error("The rewrite came back empty — nothing was changed.");
+        }
+        if (seq !== retouchSeq.current) {
+          // The note reloaded (or switched) while the provider was thinking:
+          // the rewrite is of text that is no longer in the editor.
+          setStatus("The note changed while retouching — nothing was applied.");
+          return;
+        }
+        setProposed(result.text);
+      })
+      .catch((err: ApiError | Error) => setError(err.message))
+      .finally(() => setRetouching(false));
+  };
+
+  const applyRetouch = () => {
+    if (proposed === null) return;
+    setRetouchUndo({ before: retouchBefore.current, after: proposed });
+    setText(proposed);
+    setProposed(null);
+    // Autosave picks the new text up (text !== latest); the undo offer in
+    // the footer is retired by the first manual edit (handleEditorChange).
+  };
+
+  const undoRetouch = () => {
+    if (!retouchUndo) return;
+    setText(retouchUndo.before);
+    setRetouchUndo(null);
+  };
+
+  const handleEditorChange = (value: string) => {
+    setText(value);
+    // Manual edits retire the retouch undo: restoring the pre-rewrite
+    // text over them would silently discard the user's own typing.
+    setRetouchUndo((undo) => (undo && value !== undo.after ? null : undo));
+  };
+
+  // Escape closes the review panel — same gesture as dismissing a dialog.
+  useEffect(() => {
+    if (proposed === null) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setProposed(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [proposed]);
+
   const rename = async () => {
     const newPath = window.prompt(
       "New note path, relative to the archive",
@@ -215,7 +326,10 @@ export default function NoteView({
     }
   };
 
-  const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+  const words = countWords(text);
+  const proposedHtml =
+    proposed === null ? "" : renderMarkdown(proposed);
+  const proposedWords = proposed === null ? 0 : countWords(proposed);
 
   if (loading) {
     return <div className="pane muted">Loading…</div>;
@@ -231,6 +345,16 @@ export default function NoteView({
           {allowRename && (
             <button type="button" className="linkbtn" onClick={() => void rename()}>
               Rename
+            </button>
+          )}
+          {aiEnabled && (
+            <button
+              type="button"
+              className="linkbtn"
+              disabled={retouching || proposed !== null || !text.trim()}
+              onClick={startRetouch}
+            >
+              {retouching ? "Retouching…" : "Retouch"}
             </button>
           )}
           <button
@@ -282,7 +406,7 @@ export default function NoteView({
           notes={notes}
           theme={theme}
           currentPath={path}
-          onChange={setText}
+          onChange={handleEditorChange}
           onOpenLink={
             onNavigate ? (target) => onNavigate(target) : undefined
           }
@@ -290,10 +414,49 @@ export default function NoteView({
             onNotesChanged ? (target) => createMissingNote(target) : undefined
           }
         />
+        {proposed !== null && (
+          <div className="retouch-review" role="dialog" aria-label="AI retouch review">
+            <div className="retouch-head">
+              <strong>AI retouch</strong>
+              <span className="muted">
+                {countWords(retouchBefore.current)} → {proposedWords}{" "}
+                {proposedWords === 1 ? "word" : "words"} · review before it
+                replaces your text · Esc to cancel
+              </span>
+            </div>
+            <div
+              className="retouch-body md-render"
+              dangerouslySetInnerHTML={{ __html: proposedHtml }}
+            />
+            <div className="retouch-actions">
+              <button
+                type="button"
+                className="primary"
+                onClick={applyRetouch}
+              >
+                Apply
+              </button>
+              <button type="button" onClick={() => setProposed(null)}>
+                Cancel
+              </button>
+              <span className="muted">
+                Your original wording is kept until you apply — and Undo stays
+                available afterwards.
+              </span>
+            </div>
+          </div>
+        )}
       </div>
       <div className="note-foot muted">
         {status ? (
           <span>{status}</span>
+        ) : retouchUndo ? (
+          <span className="row-inline">
+            <span>Retouch applied</span>
+            <button type="button" className="linkbtn" onClick={undoRetouch}>
+              Undo
+            </button>
+          </span>
         ) : (
           <span>
             {words} {words === 1 ? "word" : "words"}
