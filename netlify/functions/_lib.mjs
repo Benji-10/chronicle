@@ -587,6 +587,13 @@ export function makeSqlRepo(db, userId = USER_ID) {
         [userId, oldPath, newPath],
       );
     },
+    async deleteNote(path) {
+      await ready();
+      await db.query(
+        "delete from notes where user_id = $1 and path = $2",
+        [userId, path],
+      );
+    },
     async countRecentFailures(ip, windowSeconds) {
       await ready();
       const { rows } = await db.query(
@@ -848,6 +855,22 @@ async function renameNote(repo, rawOldPath, rawNewPath) {
   await repo.renameNote(oldRel, newRel);
   const updated = await updateLinksAfterRename(repo, oldRel, newRel);
   return { path: newRel, notes_with_updated_links: updated };
+}
+
+/**
+ * Delete a note (DELETE /api/note?path=…). Wikilinks pointing at it stay as
+ * written — they surface in the broken-links report instead.
+ */
+async function removeNote(repo, rawPath) {
+  const rel = safeRelPath(rawPath);
+  if (!rel.toLowerCase().endsWith(".md")) {
+    throw new HttpError(400, "only .md notes are supported");
+  }
+  if (!(await repo.getNote(rel))) {
+    throw new HttpError(404, `note not found: ${rel}`);
+  }
+  await repo.deleteNote(rel);
+  return { path: rel };
 }
 
 async function quickCapture(repo, nowSeconds, body) {
@@ -1551,6 +1574,14 @@ export async function handleApi(req, deps = {}) {
           body.content,
           body.expected_updated === undefined ? null : body.expected_updated,
         );
+        return applyCors(req, config, jsonResponse(200, result));
+      }
+
+      case "DELETE /note": {
+        const repo = needRepo(deps.repo);
+        const path = q("path");
+        if (path === null) throw new HttpError(400, "path is required");
+        const result = await removeNote(repo, path);
         return applyCors(req, config, jsonResponse(200, result));
       }
 
