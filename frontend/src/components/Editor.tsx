@@ -1,6 +1,7 @@
-import { useCallback, forwardRef, useImperativeHandle, useMemo, useRef,
-  type ComponentProps,
+import { useCallback, useEffect, forwardRef, useImperativeHandle, useMemo,
+  useRef, useState, type ComponentProps,
 } from "react";
+import { createPortal } from "react-dom";
 import CodeMirror from "@uiw/react-codemirror";
 import { autocompletion } from "@codemirror/autocomplete";
 import type {
@@ -9,9 +10,13 @@ import type {
   CompletionResult,
 } from "@codemirror/autocomplete";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { languages } from "@codemirror/language-data";
 import { EditorView, keymap } from "@codemirror/view";
 import { EditorSelection, Prec } from "@codemirror/state";
 import { livePreview, tableCellRows } from "../livePreview";
+import { api } from "../api";
+import { renderMarkdown } from "../markdown";
+import { splitNoteHeader } from "../noteContent";
 import type { NoteInfo } from "../types";
 
 /**
@@ -30,6 +35,12 @@ const EDITOR_BASIC_SETUP = {
 
 /** A 2-column GFM table scaffold (formatting toolbar → table button). */
 const TABLE_SCAFFOLD = "| Column | Column |\n| --- | --- |\n|   |   |";
+
+/** Hover delay before a link preview appears (Obsidian uses ~300 ms). */
+const PREVIEW_HOVER_MS = 280;
+
+/** Previews cap how much of the target note is fetched and rendered. */
+const PREVIEW_MAX_CHARS = 6000;
 
 /** Imperative surface used by the note toolbar (formatting, attachments). */
 export interface EditorHandle {
@@ -67,9 +78,9 @@ interface EditorProps {
    */
   onCreateNote?: (target: string) => Promise<string | null>;
   /**
-   * Open a note (click on a rendered wikilink, or Ctrl/Cmd+click on a raw
-   * one, like Obsidian's live preview). Receives the destination's full path
-   * (with .md).
+   * Open a note (Ctrl/Cmd+click on a wikilink, rendered or raw — like
+   * Obsidian's live preview, where a plain click edits and the modifier
+   * follows the link).
    */
   onOpenLink?: (path: string) => void;
 }
@@ -284,21 +295,98 @@ function wikilinkBodyAt(doc: CMView["state"]["doc"], pos: number): string | null
   return inner;
 }
 
-/**
- * Whether *pos* sits in a block the live preview currently renders (the
- * cursor's own block always shows raw syntax; an unfocused editor renders
- * everything).
- */
-function isLineRendered(view: CMView, pos: number): boolean {
-  if (!view.hasFocus) return true;
-  const { doc } = view.state;
-  const clicked = doc.lineAt(pos).number;
-  for (const range of view.state.selection.ranges) {
-    const first = doc.lineAt(range.from).number;
-    const last = doc.lineAt(range.to).number;
-    if (clicked >= first && clicked <= last) return false;
+// ---------------------------------------------------------------------------
+// Hover preview (Obsidian's page preview): a floating card near the link
+// showing the target note's rendered content, or the URL for external links.
+
+/** Where the popup anchors: the hovered link's bounding box. */
+interface PopupAnchor {
+  left: number;
+  below: number;
+  above: number;
+}
+
+type LinkPopup =
+  | {
+      kind: "note";
+      key: string;
+      title: string;
+      path: string;
+      loading: boolean;
+      html?: string;
+      failed?: boolean;
+      anchor: PopupAnchor;
+    }
+  | { kind: "missing"; key: string; body: string; anchor: PopupAnchor }
+  | { kind: "external"; key: string; href: string; anchor: PopupAnchor };
+
+function LinkPreviewPopup({ popup }: { popup: LinkPopup }) {
+  const width = Math.min(420, window.innerWidth - 16);
+  const left = Math.min(
+    Math.max(8, popup.anchor.left),
+    Math.max(8, window.innerWidth - width - 8),
+  );
+  // Prefer below the link; flip above it when the viewport is tight.
+  let top = popup.anchor.below + 8;
+  if (top + 320 > window.innerHeight) {
+    top = Math.max(8, popup.anchor.above - 316);
   }
-  return true;
+  return createPortal(
+    <div
+      className="link-preview-pop"
+      style={{ left, top, width }}
+      role="tooltip"
+      // Transparent to the pointer: hovering the card itself never
+      // dismisses the preview or blocks clicks into the editor.
+      aria-hidden="true"
+    >
+      {popup.kind === "external" && (
+        <>
+          <div className="link-preview-head">
+            <strong>External link</strong>
+          </div>
+          <div className="link-preview-body link-preview-plain">
+            {popup.href}
+          </div>
+          <div className="link-preview-foot">Ctrl/Cmd+click to open</div>
+        </>
+      )}
+      {popup.kind === "missing" && (
+        <>
+          <div className="link-preview-head">
+            <strong>{popup.body}</strong>
+          </div>
+          <div className="link-preview-body link-preview-plain">
+            No note in the archive matches this link yet.
+          </div>
+          <div className="link-preview-foot">
+            Type inside the brackets to edit · Ctrl/Cmd+click when it exists
+          </div>
+        </>
+      )}
+      {popup.kind === "note" && (
+        <>
+          <div className="link-preview-head">
+            <strong>{popup.title}</strong>
+            <span className="link-preview-path">{popup.path}</span>
+          </div>
+          <div className="link-preview-body md-render">
+            {popup.loading ? (
+              <span className="muted">Loading preview…</span>
+            ) : popup.failed ? (
+              <span className="muted">Preview unavailable right now.</span>
+            ) : (
+              <div dangerouslySetInnerHTML={{ __html: popup.html ?? "" }} />
+            )}
+          </div>
+          <div className="link-preview-foot">
+            Ctrl/Cmd+click to open · click to edit
+          </div>
+        </>
+      )}
+    </div>,
+    document.body,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -428,9 +516,135 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
     [],
   );
 
+  // Hover preview state: the popup currently shown (or null), the link key
+  // it belongs to, the pending hover timer, and a small content cache.
+  const [popup, setPopup] = useState<LinkPopup | null>(null);
+  const activeKey = useRef<string | null>(null);
+  const popupTimer = useRef<number | undefined>(undefined);
+  const previewCache = useRef(new Map<string, string>());
+
+  // Clear the hover timer and any popup — mouse-out, scroll, click, Esc.
+  const hidePopup = useCallback(() => {
+    if (popupTimer.current !== undefined) {
+      window.clearTimeout(popupTimer.current);
+      popupTimer.current = undefined;
+    }
+    activeKey.current = null;
+    setPopup(null);
+  }, []);
+
+  // Esc and Ctrl/Cmd release are window-level concerns: the editor does not
+  // have to keep focus for the preview card to close or the cursor style
+  // to reset.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") hidePopup();
+    };
+    const onKeyUp = (event: KeyboardEvent): void => {
+      const view = viewRef.current;
+      if (!view) return;
+      if (event.key === "Control" || event.key === "Meta") {
+        view.dom.classList.remove("cm-pointer-cursor");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [hidePopup]);
+
+  useEffect(() => () => {
+    if (popupTimer.current !== undefined) {
+      window.clearTimeout(popupTimer.current);
+    }
+  }, []);
+
+  /** Show (after the hover delay) the preview for a rendered link element. */
+  const scheduleLinkPreview = useCallback(
+    (element: Element) => {
+      const body = element.getAttribute("data-wikilink");
+      const href = element.getAttribute("data-href");
+      if (body === null && href === null) return;
+      const key = body !== null ? `wiki:${body}` : `href:${href}`;
+      if (activeKey.current === key) return; // already shown or scheduled
+      hidePopup();
+      const rect = element.getBoundingClientRect();
+      const anchor = { left: rect.left, below: rect.bottom, above: rect.top };
+      popupTimer.current = window.setTimeout(() => {
+        activeKey.current = key;
+        if (href !== null) {
+          setPopup({ kind: "external", key, href, anchor });
+          return;
+        }
+        const target = resolveLink(
+          notesRef.current,
+          currentPathRef.current,
+          (body ?? "").split("|")[0].trim(),
+        );
+        if (!target) {
+          setPopup({ kind: "missing", key, body: body ?? "", anchor });
+          return;
+        }
+        setPopup({
+          kind: "note",
+          key,
+          title: target.title,
+          path: target.path,
+          loading: true,
+          anchor,
+        });
+        const cached = previewCache.current.get(target.path);
+        if (cached !== undefined) {
+          setPopup((p) =>
+            p?.kind === "note" && p.key === key
+              ? { ...p, loading: false, html: cached }
+              : p,
+          );
+          return;
+        }
+        api
+          .note(target.path)
+          .then((detail) => {
+            const { body: content } = splitNoteHeader(
+              detail.content,
+              target.path,
+            );
+            const clipped =
+              content.length > PREVIEW_MAX_CHARS
+                ? `${content.slice(0, PREVIEW_MAX_CHARS)}…`
+                : content;
+            const html = renderMarkdown(clipped);
+            if (previewCache.current.size > 40) {
+              const oldest = previewCache.current.keys().next().value;
+              if (oldest !== undefined) previewCache.current.delete(oldest);
+            }
+            previewCache.current.set(target.path, html);
+            setPopup((p) =>
+              p?.kind === "note" && p.key === key
+                ? { ...p, loading: false, html }
+                : p,
+            );
+          })
+          .catch(() => {
+            setPopup((p) =>
+              p?.kind === "note" && p.key === key
+                ? { ...p, loading: false, failed: true }
+                : p,
+            );
+          });
+      }, PREVIEW_HOVER_MS);
+    },
+    [hidePopup],
+  );
+
   const extensions = useMemo(
     () => [
-      markdown({ base: markdownLanguage }),
+      // codeLanguages: fenced code blocks parse with the language they name
+      // (```python …), lazily loading the mode on first use — syntax
+      // highlighting inside the live preview, like Obsidian.
+      markdown({ base: markdownLanguage, codeLanguages: languages }),
       // Long lines wrap instead of overflowing the editor horizontally.
       EditorView.lineWrapping,
       // Prose, not code: re-enable the phone's autocorrect and the
@@ -470,19 +684,68 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 
   const handleCreateEditor = useCallback((view: CMView) => {
     viewRef.current = view;
-    // Click a wikilink to open the note it points to — the editor-side
-    // counterpart of Obsidian's clickable links. A plain click opens only
-    // *rendered* links (the cursor's own block shows raw syntax, where a
-    // click should place the caret); Ctrl/Cmd+click works anywhere.
-    // Clicking a rendered table places the caret in the clicked cell.
-    // Registered on the editor root in the *capture* phase, so it
-    // intercepts before CodeMirror's own mousedown handling on the
-    // content element (which would turn Ctrl+click into a secondary
-    // selection instead).
+
+    // The link element (data-wikilink / data-href) an event happened on.
+    const linkElementAt = (event: Event): Element | null =>
+      event.target instanceof Element
+        ? event.target.closest("[data-wikilink], [data-href]")
+        : null;
+
+    // ------------------------------------------------------------------
+    // Clicks: a plain click edits — CodeMirror places the caret where the
+    // user clicked and the block reveals its raw syntax. Ctrl/Cmd+click
+    // follows the link instead: wikilinks open the note (rendered or raw,
+    // like Obsidian), external links open a new tab. Clicking a rendered
+    // table places the caret in the clicked cell.
     view.dom.addEventListener(
       "mousedown",
       (event) => {
+        hidePopup();
         if (event.button !== 0) return;
+        if (event.ctrlKey || event.metaKey) {
+          if (event.shiftKey || event.altKey) return;
+          const linkEl = linkElementAt(event);
+          const body = linkEl?.getAttribute("data-wikilink") ?? null;
+          const href = linkEl?.getAttribute("data-href") ?? null;
+          if (body !== null) {
+            const target = resolveLink(
+              notesRef.current,
+              currentPathRef.current,
+              body.split("|")[0].trim(),
+            );
+            if (target && openLinkRef.current) {
+              event.preventDefault();
+              event.stopPropagation();
+              openLinkRef.current(target.path);
+            }
+            return;
+          }
+          if (href !== null) {
+            event.preventDefault();
+            window.open(href, "_blank", "noopener,noreferrer");
+            return;
+          }
+          // Maybe a raw wikilink (the cursor's own block shows raw syntax).
+          const pos = view.posAtCoords({
+            x: event.clientX,
+            y: event.clientY,
+          });
+          if (pos === null) return;
+          const inner = wikilinkBodyAt(view.state.doc, pos);
+          if (inner === null) return;
+          const target = resolveLink(
+            notesRef.current,
+            currentPathRef.current,
+            inner.split("|")[0].trim(),
+          );
+          if (target && openLinkRef.current) {
+            event.preventDefault();
+            event.stopPropagation();
+            openLinkRef.current(target.path);
+          }
+          return;
+        }
+        if (event.shiftKey || event.altKey) return;
         // A rendered table: the widget replaces the source lines, so map
         // the clicked cell back to its position in the raw markdown —
         // the widget disappears with the caret in exactly that cell.
@@ -508,6 +771,9 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
                 if (target !== undefined) {
                   event.preventDefault();
                   event.stopPropagation();
+                  // Focus first: the intercepted mousedown must not leave the
+                  // caret in an unfocused editor.
+                  view.focus();
                   view.dispatch({ selection: { anchor: target } });
                   return;
                 }
@@ -515,28 +781,54 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
             }
           }
         }
-        if (event.shiftKey || event.altKey) return;
-        const viaModifier = event.ctrlKey || event.metaKey;
-        const openLink = openLinkRef.current;
-        if (!openLink) return;
-        const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-        if (pos === null) return;
-        const inner = wikilinkBodyAt(view.state.doc, pos);
-        if (inner === null) return;
-        if (!viaModifier && !isLineRendered(view, pos)) return;
-        const target = resolveLink(
-          notesRef.current,
-          currentPathRef.current,
-          inner.split("|")[0].trim(),
-        );
-        if (!target) return;
-        event.preventDefault();
-        event.stopPropagation();
-        openLink(target.path);
+        // Anything else: CodeMirror's default — the caret lands where the
+        // user clicked, which is exactly "edit the text there".
       },
       true,
     );
-  }, []);
+
+    // ------------------------------------------------------------------
+    // Hover: after a short dwell, a floating preview of the target note
+    // appears next to the link (Obsidian's page preview).
+    view.dom.addEventListener("mouseover", (event) => {
+      const linkEl = linkElementAt(event);
+      if (linkEl) scheduleLinkPreview(linkEl);
+    });
+    view.dom.addEventListener("mouseout", (event) => {
+      // Leaving a link only hides when the pointer does not hop onto
+      // another link right away.
+      if (!linkElementAt(event)) return;
+      const to = event.relatedTarget;
+      const nextLink =
+        to instanceof Element
+          ? to.closest("[data-wikilink], [data-href]")
+          : null;
+      if (nextLink && view.dom.contains(nextLink)) return;
+      hidePopup();
+    });
+    view.dom.addEventListener("mouseleave", () => {
+      hidePopup();
+      view.dom.classList.remove("cm-pointer-cursor");
+    });
+    view.scrollDOM.addEventListener("scroll", () => hidePopup());
+
+    // ------------------------------------------------------------------
+    // While Ctrl/Cmd is held, links show the pointer cursor — even over a
+    // raw wikilink (the cursor's own block), since Ctrl+click follows it.
+    view.dom.addEventListener("mousemove", (event) => {
+      const viaMod = event.ctrlKey || event.metaKey;
+      let overLink = linkElementAt(event) !== null;
+      if (!overLink && viaMod) {
+        const pos = view.posAtCoords({
+          x: event.clientX,
+          y: event.clientY,
+        });
+        overLink =
+          pos !== null && wikilinkBodyAt(view.state.doc, pos) !== null;
+      }
+      view.dom.classList.toggle("cm-pointer-cursor", viaMod && overLink);
+    });
+  }, [hidePopup, scheduleLinkPreview]);
 
   useImperativeHandle(ref, () => ({
     insert: (text: string) => {
@@ -570,18 +862,21 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
   }));
 
   return (
-    <CodeMirror
-      value={value}
-      theme={theme}
-      height="100%"
-      style={{ height: "100%", fontSize: 15 }}
-      extensions={extensions}
-      onChange={handleChange}
-      onCreateEditor={handleCreateEditor}
-      // No line numbers or code folding: the note editor reads as prose
-      // (Obsidian's live preview), not as a code editor.
-      basicSetup={EDITOR_BASIC_SETUP}
-    />
+    <>
+      <CodeMirror
+        value={value}
+        theme={theme}
+        height="100%"
+        style={{ height: "100%", fontSize: 15 }}
+        extensions={extensions}
+        onChange={handleChange}
+        onCreateEditor={handleCreateEditor}
+        // No line numbers or code folding: the note editor reads as prose
+        // (Obsidian's live preview), not as a code editor.
+        basicSetup={EDITOR_BASIC_SETUP}
+      />
+      {popup && <LinkPreviewPopup popup={popup} />}
+    </>
   );
 });
 
