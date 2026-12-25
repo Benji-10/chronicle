@@ -374,7 +374,9 @@ Required behaviour:
 - Display note suggestions.
 - List the referenced note's headings after `#` inside the link — "# lists
   all the headings in that note" — completing `[[Note#Heading]]` links.
-- Ctrl/Cmd-click a wikilink in the editor to open the note it points to.
+- Ctrl/Cmd-click a wikilink in the editor to open the note it points to;
+  a plain click places the caret (edit in place), and hovering a link shows
+  a preview card of the target note (the URL for external links).
 - Allow creation of missing destination notes.
 - Support aliases and display text.
 - Resolve links when notes are renamed or moved — heading anchors and
