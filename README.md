@@ -180,7 +180,7 @@ understand the heading and alias forms — a rename rewrites
 `[[Old#Heading|text]]` to `[[New#Heading|text]]`. The **Graph** page shows the whole archive as a
 force-directed map (pan, zoom, drag, hover to spotlight a note's
 neighbourhood, click to open) over `GET /api/graph`. Research mode reads
-the link graph too: when a question mentions a person, place, project,
+the link graph too: when a question mentions a person, place or project,
 the notes linked around it are added to the evidence even when their
 wording never matches the question.
 
