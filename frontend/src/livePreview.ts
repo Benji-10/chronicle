@@ -8,13 +8,21 @@
 // everything renders.
 //
 // Markdown structure comes from the Lezer tree @codemirror/lang-markdown
-// already parses; wikilinks and task checkboxes are not in that grammar and
-// are matched per line with regexes instead.
+// already parses; wikilinks, task checkboxes, ==highlights==, #tags,
+// %%comments%% and math are not in that grammar and are matched per line
+// with regexes instead ($$display math$$ may span lines — it lives in the
+// math state field below).
 //
-// Tables are the one block that cannot render through the view plugin: a
-// plugin's decorations may not replace line breaks, and a real table needs
-// whole lines at once. Their block widgets come from a StateField instead
-// (state-field decorations may cross line boundaries).
+// Rendered links carry data attributes (`data-wikilink`, `data-href`) so the
+// editor DOM handler in Editor.tsx can show a hover preview, follow them with
+// Ctrl/Cmd+click and switch the cursor to a pointer while Ctrl is held.
+//
+// Tables and multi-line math are the two blocks that cannot render through
+// the view plugin: a plugin's decorations may not replace line breaks, and
+// real tables / display math need whole lines at once. Their block widgets
+// come from StateFields instead (state-field decorations may cross line
+// boundaries).
+import katex from "katex";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension, Range } from "@codemirror/state";
 import { StateField } from "@codemirror/state";
@@ -27,6 +35,7 @@ import {
   ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
+import { apiBase } from "./api";
 
 const hide = () => Decoration.replace({});
 
@@ -56,8 +65,158 @@ class CheckboxWidget extends WidgetType {
   }
 }
 
+/** KaTeX output for a TeX fragment (inline or display). */
+export function renderMathHtml(tex: string, display: boolean): string {
+  const cls = display ? "cm-md-math cm-md-math-display" : "cm-md-math";
+  try {
+    return `<span class="${cls}">${katex.renderToString(tex, {
+      throwOnError: false,
+      displayMode: display,
+    })}</span>`;
+  } catch {
+    return `<code class="${cls}">${escapeHtml(tex)}</code>`;
+  }
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+// ---------------------------------------------------------------------------
+// Inline markdown → HTML (rendered table cells, shared with other widgets).
+//
+// Code spans and $math$ are split out of the *raw* text first (KaTeX needs
+// the unescaped source); everything else is escaped before any markup is
+// applied, so author text can never become executable HTML.
+
+interface InlineSegment {
+  kind: "text" | "code" | "math";
+  value: string;
+  display?: boolean;
+}
+
+/** Split raw inline text into code spans, math spans and plain text. */
+function splitInlineSegments(raw: string): InlineSegment[] {
+  const segments: InlineSegment[] = [];
+  let text = "";
+  const flushText = () => {
+    if (text) {
+      segments.push({ kind: "text", value: text });
+      text = "";
+    }
+  };
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === "`") {
+      const end = raw.indexOf("`", i + 1);
+      if (end > i + 1) {
+        flushText();
+        segments.push({ kind: "code", value: raw.slice(i + 1, end) });
+        i = end + 1;
+        continue;
+      }
+    }
+    if (ch === "$") {
+      if (raw.startsWith("$$", i)) {
+        const end = raw.indexOf("$$", i + 2);
+        if (end > i + 2) {
+          flushText();
+          segments.push({
+            kind: "math",
+            value: raw.slice(i + 2, end),
+            display: true,
+          });
+          i = end + 2;
+          continue;
+        }
+      } else {
+        const end = raw.indexOf("$", i + 1);
+        if (end > i + 1) {
+          const value = raw.slice(i + 1, end);
+          // Obsidian's guard: no space hugging either dollar — "5$ and $6"
+          // stays prose, "$x^2$" is math.
+          const ok =
+            !/\s/.test(value[0]) &&
+            !/\s/.test(value[value.length - 1]) &&
+            !value.includes("$");
+          if (ok) {
+            flushText();
+            segments.push({ kind: "math", value });
+            i = end + 1;
+            continue;
+          }
+        }
+      }
+    }
+    text += ch;
+    i += 1;
+  }
+  flushText();
+  return segments;
+}
+
+/** Inline markdown on already-escaped prose text. */
+function inlineTextHtml(raw: string): string {
+  let out = escapeHtml(raw);
+  // %%Comments%% vanish, like Obsidian's reading view.
+  out = out.replace(/%%(.+?)%%/g, "");
+  // Images: an actual <img> for web/data/attachment URLs.
+  out = out.replace(
+    /!\[([^\]\n]*)\]\((https?:\/\/[^)\s]+|data:image\/[^)\s]+|\/api\/[^)\s]+)\)/g,
+    '<img class="cm-md-image" src="$2" alt="$1" loading="lazy">',
+  );
+  // External links — a span, not an anchor: plain clicks must keep editing.
+  out = out.replace(
+    /\[([^\]\n]*)\]\((https?:\/\/[^)\s]+|mailto:[^)\s]+)\)/g,
+    '<span class="cm-md-link" data-href="$2">$1</span>',
+  );
+  // Wikilinks and embeds: chip, with the body kept for hover previews.
+  out = out.replace(/(!?)\[\[([^\[\]\n]+)]]/g, (_m, bang: string, body: string) => {
+    const pipe = body.indexOf("|");
+    const display = pipe === -1 ? body : body.slice(pipe + 1);
+    const cls = bang ? "cm-md-link cm-md-embed" : "cm-md-link";
+    return `<span class="${cls}" data-wikilink="${body}">${display}</span>`;
+  });
+  out = out.replace(/==([^=\n]+)==/g, '<span class="cm-md-highlight">$1</span>');
+  out = out.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
+  out = out.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+  out = out.replace(/(^|[^\w\\])_([^_\n]+)_/g, "$1<em>$2</em>");
+  out = out.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+  out = out.replace(
+    /(^|\s)(#[A-Za-z0-9][A-Za-z0-9_\/-]*)/g,
+    '$1<span class="cm-md-tag">$2</span>',
+  );
+  return out;
+}
+
+/**
+ * One cell's worth of inline markdown as safe HTML — the same subset the
+ * line decorations render, so `| **Right** | -5.00 |` finally shows a bold
+ * "Right" inside the rendered table.
+ */
+export function inlineHtml(raw: string): string {
+  return splitInlineSegments(raw)
+    .map((seg) => {
+      if (seg.kind === "code") return `<code>${escapeHtml(seg.value)}</code>`;
+      if (seg.kind === "math") {
+        return renderMathHtml(seg.value, seg.display ?? false);
+      }
+      return inlineTextHtml(seg.value);
+    })
+    .join("");
+}
+
 const WIKILINK_RE = /(!?)\[\[([^\[\]\n]+?)]]/g;
 const TASK_RE = /^([ \t]*(?:[-*+]|\d+\.)[ \t]+)\[([ xX])\][ \t]/;
+const HIGHLIGHT_RE = /==([^=\n]+)==/g;
+const COMMENT_RE = /%%(.+?)%%/g;
+const TAG_RE = /(^|\s)(#[A-Za-z0-9][A-Za-z0-9_\/-]*)/g;
 
 const CODE_MARKS = new Set(["CodeMark"]);
 const EMPHASIS_MARKS = new Set(["EmphasisMark", "StrikethroughMark"]);
@@ -71,6 +230,17 @@ function overlaps(
   spans: ReadonlyArray<readonly [number, number]>,
 ): boolean {
   return spans.some(([a, b]) => from < b && to > a);
+}
+
+/** The lines the selection touches — those blocks stay raw. */
+function activeLines(state: EditorState): Set<number> {
+  const active = new Set<number>();
+  for (const range of state.selection.ranges) {
+    const first = state.doc.lineAt(range.from).number;
+    const last = state.doc.lineAt(range.to).number;
+    for (let n = first; n <= last; n += 1) active.add(n);
+  }
+  return active;
 }
 
 /** Hide the given mark-named children, returning the inner [from, to]. */
@@ -113,9 +283,18 @@ function collectCodeRanges(tree: Tree): Array<readonly [number, number]> {
   return spans;
 }
 
+/** An image URL that can actually render (web, data or attachment URL). */
+function renderableImageUrl(url: string): string | null {
+  if (/^(https?:\/\/|data:image\/)/.test(url)) return url;
+  if (/^\/api\//.test(url)) return `${apiBase()}${url}`;
+  return null;
+}
+
 /**
- * Second pass: `[[Note#Heading|Alias]]`, `[[Note]]`, `![[embeds]]` and
- * `- [ ]` task checkboxes per non-active line, skipping code interiors.
+ * Second pass (regex, non-active lines): `[[Note#Heading|Alias]]`,
+ * `![[embeds]]`, `- [ ]` checkboxes, ==highlights==, %%comments%%, #tags
+ * and $inline math$ — skipping code interiors. Math spans whole lines in
+ * the state field below; this pass does not touch it.
  */
 function regexDecorations(
   state: EditorState,
@@ -148,10 +327,36 @@ function regexDecorations(
         ranges.push(
           Decoration.mark({
             class: embed ? "cm-md-link cm-md-embed" : "cm-md-link",
+            // The editor's hover/click handler resolves from this attribute.
+            attributes: { "data-wikilink": match[2] },
           }).range(displayFrom, bodyEnd),
         );
       }
       spans.push([from, to]);
+    }
+    for (const match of line.text.matchAll(HIGHLIGHT_RE)) {
+      const from = line.from + (match.index ?? 0);
+      const to = from + match[0].length;
+      if (overlaps(from, to, codeSpans)) continue;
+      ranges.push(hide().range(from, from + 2));
+      ranges.push(hide().range(to - 2, to));
+      if (to - 2 > from + 2) {
+        ranges.push(
+          Decoration.mark({ class: "cm-md-highlight" }).range(from + 2, to - 2),
+        );
+      }
+    }
+    for (const match of line.text.matchAll(COMMENT_RE)) {
+      const from = line.from + (match.index ?? 0);
+      const to = from + match[0].length;
+      if (overlaps(from, to, codeSpans)) continue;
+      ranges.push(hide().range(from, to));
+    }
+    for (const match of line.text.matchAll(TAG_RE)) {
+      const from = line.from + (match.index ?? 0) + match[1].length;
+      const to = from + match[2].length;
+      if (overlaps(from, to, codeSpans)) continue;
+      ranges.push(Decoration.mark({ class: "cm-md-tag" }).range(from, to));
     }
     const task = TASK_RE.exec(line.text);
     if (task?.index !== undefined) {
@@ -176,6 +381,18 @@ function regexDecorations(
     }
   }
   return { ranges, spans };
+}
+
+/** Callout types → the colour bucket they render as. */
+function calloutBucket(type: string): string {
+  if (/^(tip|hint|important|success|check|done)$/.test(type)) return "tip";
+  if (/^(question|help|faq|warning|caution|attention)$/.test(type)) {
+    return "warning";
+  }
+  if (/^(failure|fail|error|danger|bug)$/.test(type)) return "danger";
+  if (/^(example|snippet|sample)$/.test(type)) return "example";
+  if (type === "quote") return "quote";
+  return "info"; // note, info, todo, abstract and anything unknown
 }
 
 /** Third pass: tree-driven decorations for blocks the cursor is not in. */
@@ -248,11 +465,54 @@ function treeDecorations(
       return; // the code itself stays exactly as typed
     }
     if (node.name === "Blockquote") {
-      addLineClass(node, "cm-md-quote-line", "cm-md-quote-first", undefined);
-      ranges.push(
-        Decoration.mark({ class: "cm-md-quote" }).range(node.from, node.to),
-      );
-      // fall through: inline hiding below applies when not active
+      const firstLine = doc.lineAt(node.from);
+      // `> [!note] Title` renders as an Obsidian callout: a coloured border
+      // for the whole block, the `[!type]` marker hidden, its title bold.
+      const callout = /^>\s*\[!([\w-]+)\][ \t]*(.*)$/.exec(firstLine.text);
+      if (callout) {
+        addLineClass(
+          node,
+          `cm-md-callout cm-md-callout-${calloutBucket(callout[1].toLowerCase())}`,
+          "cm-md-callout-first",
+          "cm-md-callout-last",
+        );
+        if (!active.has(firstLine.number)) {
+          const bracketFrom = firstLine.from + firstLine.text.indexOf("[!");
+          const bracketTo = bracketFrom + 2 + callout[1].length + 1;
+          if (callout[2].trim() !== "") {
+            ranges.push(hide().range(bracketFrom, bracketTo));
+            const titleFrom =
+              doc.sliceString(bracketTo, bracketTo + 1) === " "
+                ? bracketTo + 1
+                : bracketTo;
+            if (titleFrom < firstLine.to) {
+              ranges.push(
+                Decoration.mark({ class: "cm-md-callout-title" }).range(
+                  titleFrom,
+                  firstLine.to,
+                ),
+              );
+            }
+          } else {
+            // No title: the type word itself becomes the title.
+            ranges.push(hide().range(bracketFrom, bracketFrom + 2));
+            ranges.push(hide().range(bracketTo - 1, bracketTo));
+            ranges.push(
+              Decoration.mark({ class: "cm-md-callout-title" }).range(
+                bracketFrom + 2,
+                bracketTo - 1,
+              ),
+            );
+          }
+        }
+        // fall through: inline hiding below applies when not active
+      } else {
+        addLineClass(node, "cm-md-quote-line", "cm-md-quote-first", undefined);
+        ranges.push(
+          Decoration.mark({ class: "cm-md-quote" }).range(node.from, node.to),
+        );
+        // fall through: inline hiding below applies when not active
+      }
     }
 
     // The block the cursor is in always shows its raw syntax.
@@ -274,6 +534,17 @@ function treeDecorations(
 
       case "HeaderMark":
         return; // handled by the enclosing heading
+
+      case "HorizontalRule": {
+        // `---` disappears; the line itself draws the rule.
+        ranges.push(hide().range(node.from, node.to));
+        ranges.push(
+          Decoration.line({ class: "cm-md-hr" }).range(
+            doc.lineAt(node.from).from,
+          ),
+        );
+        return;
+      }
 
       case "ATXHeading1":
       case "ATXHeading2":
@@ -357,16 +628,31 @@ function treeDecorations(
         const open = marks[0];
         const close = marks[1];
         if (open && close && close !== open) {
+          const urlText = url ? doc.sliceString(url.from, url.to) : "";
+          const label = doc.sliceString(open.to, close.from);
+          // A markdown image with a renderable URL becomes the picture —
+          // everything else keeps the syntax-hidden label chip.
+          if (node.name === "Image") {
+            const src = url ? renderableImageUrl(urlText) : null;
+            if (src) {
+              ranges.push(
+                Decoration.replace({
+                  widget: new ImageWidget(src, label),
+                }).range(node.from, node.to),
+              );
+              return;
+            }
+          }
           for (const mark of marks) {
             ranges.push(hide().range(mark.from, mark.to));
           }
           if (url) ranges.push(hide().range(url.from, url.to));
           if (open.to < close.from) {
             ranges.push(
-              Decoration.mark({ class: "cm-md-link" }).range(
-                open.to,
-                close.from,
-              ),
+              Decoration.mark({
+                class: "cm-md-link",
+                attributes: url ? { "data-href": urlText } : undefined,
+              }).range(open.to, close.from),
             );
           }
         }
@@ -426,6 +712,155 @@ class LivePreviewPlugin {
 }
 
 // ---------------------------------------------------------------------------
+// Math — $$display blocks$$ may span lines, so they cannot come from the
+// plugin above (its decorations may not replace line breaks). Inline
+// $math$ lives here too so one field owns every math decoration.
+
+class MathWidget extends WidgetType {
+  constructor(
+    private readonly tex: string,
+    private readonly display: boolean,
+  ) {
+    super();
+  }
+  override eq(other: MathWidget): boolean {
+    return other.tex === this.tex && other.display === this.display;
+  }
+  override toDOM(): HTMLElement {
+    const span = document.createElement("span");
+    span.className = this.display
+      ? "cm-md-math cm-md-math-display"
+      : "cm-md-math";
+    span.innerHTML = katex.renderToString(this.tex, {
+      throwOnError: false,
+      displayMode: this.display,
+    });
+    return span;
+  }
+}
+
+function buildMathDecorations(state: EditorState): DecorationSet {
+  const active = activeLines(state);
+  const tree =
+    ensureSyntaxTree(state, state.doc.length) ?? syntaxTree(state);
+  const codeSpans = collectCodeRanges(tree);
+  const ranges: Range<Decoration>[] = [];
+
+  // $$…$$ spans first (they may be multi-line).
+  const text = state.doc.sliceString(0, state.doc.length);
+  const displaySpans: Array<readonly [number, number]> = [];
+  const DISPLAY_RE = /\$\$([\s\S]+?)\$\$/g;
+  let match: RegExpExecArray | null;
+  while ((match = DISPLAY_RE.exec(text)) !== null) {
+    const from = match.index;
+    const to = from + match[0].length;
+    if (!overlaps(from, to, codeSpans)) {
+      displaySpans.push([from, to]);
+    }
+  }
+  for (const [from, to] of displaySpans) {
+    const firstLine = state.doc.lineAt(from);
+    const lastLine = state.doc.lineAt(to - 1);
+    const touchesCursor = (() => {
+      for (let n = firstLine.number; n <= lastLine.number; n += 1) {
+        if (active.has(n)) return true;
+      }
+      return false;
+    })();
+    if (touchesCursor) continue;
+    if (firstLine === lastLine) {
+      ranges.push(
+        Decoration.replace({
+          widget: new MathWidget(state.sliceDoc(from + 2, to - 2), true),
+        }).range(from, to),
+      );
+      continue;
+    }
+    // A block only renders when the $$ lines hold nothing else.
+    const isolated =
+      firstLine.text.slice(0, from - firstLine.from).trim() === "" &&
+      lastLine.text.slice(to - lastLine.from).trim() === "";
+    if (!isolated) continue;
+    const end =
+      lastLine.to >= state.doc.length ? state.doc.length : lastLine.to + 1;
+    ranges.push(
+      Decoration.replace({
+        block: true,
+        widget: new MathWidget(state.sliceDoc(from + 2, to - 2), true),
+      }).range(firstLine.from, end),
+    );
+  }
+
+  // Inline $math$ on the lines the selection is not on.
+  for (let n = 1; n <= state.doc.lines; n += 1) {
+    if (active.has(n)) continue;
+    const line = state.doc.line(n);
+    if (overlaps(line.from, line.to, displaySpans)) continue;
+    let i = 0;
+    while (i < line.text.length) {
+      if (line.text[i] === "$") {
+        const close = line.text.indexOf("$", i + 1);
+        if (close > i + 1) {
+          const value = line.text.slice(i + 1, close);
+          const ok =
+            !/\s/.test(value[0]) &&
+            !/\s/.test(value[value.length - 1]) &&
+            !value.includes("$");
+          const from = line.from + i;
+          const to = line.from + close + 1;
+          if (ok && !overlaps(from, to, codeSpans)) {
+            ranges.push(
+              Decoration.replace({ widget: new MathWidget(value, false) }).range(
+                from,
+                to,
+              ),
+            );
+            i = close + 1;
+            continue;
+          }
+        }
+      }
+      i += 1;
+    }
+  }
+  return Decoration.set(ranges, true);
+}
+
+const mathField = StateField.define<DecorationSet>({
+  create: buildMathDecorations,
+  update(value, tr) {
+    if (!tr.docChanged && !tr.selection) return value;
+    return buildMathDecorations(tr.state);
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+// ---------------------------------------------------------------------------
+// Images — a real <img> in place of the markdown syntax.
+
+class ImageWidget extends WidgetType {
+  constructor(
+    private readonly src: string,
+    private readonly alt: string,
+  ) {
+    super();
+  }
+  override eq(other: ImageWidget): boolean {
+    return other.src === this.src && other.alt === this.alt;
+  }
+  override toDOM(): HTMLElement {
+    const wrap = document.createElement("span");
+    wrap.className = "cm-md-image";
+    const img = document.createElement("img");
+    img.src = this.src;
+    img.alt = this.alt;
+    img.loading = "lazy";
+    wrap.appendChild(img);
+    return wrap;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Tables — block widgets, so they cannot come from the plugin above.
 
 type CellAlign = "left" | "center" | "right" | null;
@@ -463,7 +898,9 @@ class TableWidget extends WidgetType {
     const headRow = document.createElement("tr");
     this.header.forEach((text, i) => {
       const th = document.createElement("th");
-      th.textContent = text;
+      // Cells are inline markdown, the same subset a rendered line gets:
+      // **bold**, $x^2$, [[links]]… — never raw asterisks.
+      th.innerHTML = inlineHtml(text);
       if (this.aligns[i]) th.style.textAlign = this.aligns[i] as string;
       headRow.appendChild(th);
     });
@@ -476,7 +913,7 @@ class TableWidget extends WidgetType {
         // Pad to the header's width — GFM renders short rows with empty cells.
         for (let i = 0; i < this.header.length; i += 1) {
           const td = document.createElement("td");
-          td.textContent = row[i] ?? "";
+          td.innerHTML = inlineHtml(row[i] ?? "");
           if (this.aligns[i]) td.style.textAlign = this.aligns[i] as string;
           tr.appendChild(td);
         }
@@ -597,12 +1034,7 @@ function parseTable(state: EditorState, node: SyntaxNode): ParsedTable | null {
  * decorations.
  */
 function buildTableDecorations(state: EditorState): DecorationSet {
-  const active = new Set<number>();
-  for (const range of state.selection.ranges) {
-    const first = state.doc.lineAt(range.from).number;
-    const last = state.doc.lineAt(range.to).number;
-    for (let n = first; n <= last; n += 1) active.add(n);
-  }
+  const active = activeLines(state);
   const tree = ensureSyntaxTree(state, state.doc.length) ?? syntaxTree(state);
   const ranges: Range<Decoration>[] = [];
   const visit = (node: SyntaxNode): void => {
@@ -694,5 +1126,7 @@ export function livePreview(): Extension[] {
     // Table widgets are block decorations, which the plugin may not
     // provide — they come from this state field instead.
     tableField,
+    // $$display math$$ blocks may span lines — same rule.
+    mathField,
   ];
 }

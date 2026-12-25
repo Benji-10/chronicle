@@ -1,13 +1,18 @@
-// Safe markdown → HTML for read-only previews (the AI-retouch review panel).
+// Safe markdown → HTML for read-only previews (the AI-retouch review panel
+// and the editor's link-hover preview card).
 //
 // The editor's live preview (CodeMirror, livePreview.ts) can only render
 // the document it is editing, so reviewing a *proposed* rewrite needs its
-// own small renderer. The input is HTML-escaped first; only a conservative
-// markdown subset is then applied — headings, lists, tables, quotes, code
-// fences, rules, inline emphasis, links, wikilinks and tags. Nothing the
-// author wrote can become executable: the output is safe for
+// own small renderer. The input is HTML-escaped first (code spans and
+// $math$ are split out of the raw text beforehand — KaTeX needs the
+// unescaped source); only a conservative markdown subset is then applied —
+// headings, lists, tables, quotes, code fences, rules, inline emphasis,
+// ==highlights==, links, wikilinks, tags and math ($inline$ and $$block$$).
+// Nothing the author wrote can become executable: the output is safe for
 // dangerouslySetInnerHTML. It is only ever a preview — once applied, the
 // editor remains the source of truth.
+
+import katex from "katex";
 
 function escapeHtml(text: string): string {
   return text
@@ -17,41 +22,106 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
+/** KaTeX output for a TeX fragment (inline or display). */
+function renderMath(tex: string, display: boolean): string {
+  try {
+    return katex.renderToString(tex, { throwOnError: false, displayMode: display });
+  } catch {
+    return `<code>${escapeHtml(tex)}</code>`;
+  }
+}
+
 /**
- * Inline markdown on already-escaped text. Inline code is split out first
- * so emphasis and links cannot reach inside it.
+ * One raw inline stretch split into code spans, math spans and plain text —
+ * code and TeX must be extracted before escaping (the same split the
+ * editor's live preview performs).
  */
-function renderInline(escaped: string): string {
-  const parts = escaped.split(/(`[^`\n]+`)/);
-  return parts
-    .map((part) => {
-      if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-        return `<code>${part.slice(1, -1)}</code>`;
+function splitInlineSegments(raw: string): Array<{ kind: "text" | "code" | "math"; value: string }> {
+  const segments: Array<{ kind: "text" | "code" | "math"; value: string }> = [];
+  let text = "";
+  const flushText = () => {
+    if (text) {
+      segments.push({ kind: "text", value: text });
+      text = "";
+    }
+  };
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === "`") {
+      const end = raw.indexOf("`", i + 1);
+      if (end > i + 1) {
+        flushText();
+        segments.push({ kind: "code", value: raw.slice(i + 1, end) });
+        i = end + 1;
+        continue;
       }
-      let out = part;
-      // Embeds and wikilinks are app plumbing, not prose: chip, not link.
-      out = out.replace(
-        /!\[\[([^\[\]\n]+)\]\]/g,
-        '<span class="md-embed">$1</span>',
-      );
-      out = out.replace(
-        /\[\[([^\[\]\n]+)\]\]/g,
-        '<span class="md-wikilink">$1</span>',
-      );
-      out = out.replace(
-        /\[([^\]\n]*)\]\((https?:\/\/[^)\s]+)\)/g,
-        '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>',
-      );
-      out = out.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-      out = out.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
-      out = out.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
-      out = out.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
-      // #tag at a word boundary (a lone "#tag" line becomes a full chip).
-      out = out.replace(
-        /(^|\s)(#[A-Za-z0-9][A-Za-z0-9_\/-]*)/g,
-        '$1<span class="md-tag">$2</span>',
-      );
-      return out;
+    }
+    if (ch === "$") {
+      const end = raw.indexOf("$", i + 1);
+      if (end > i + 1) {
+        const value = raw.slice(i + 1, end);
+        // Obsidian's guard: no space hugging either dollar.
+        if (!/\s/.test(value[0]) && !/\s/.test(value[value.length - 1]) && !value.includes("$")) {
+          flushText();
+          segments.push({ kind: "math", value });
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+    text += ch;
+    i += 1;
+  }
+  flushText();
+  return segments;
+}
+
+/** Inline markdown on already-escaped prose text. */
+function styleEscapedText(escaped: string): string {
+  let out = escaped;
+  // %%Comments%% vanish, like Obsidian's reading view.
+  out = out.replace(/%%(.+?)%%/g, "");
+  out = out.replace(/==([^=\n]+)==/g, '<span class="md-highlight">$1</span>');
+  // Embeds and wikilinks are app plumbing, not prose: chip, not link.
+  out = out.replace(
+    /!\[\[([^\[\]\n]+)\]\]/g,
+    '<span class="md-embed">$1</span>',
+  );
+  out = out.replace(
+    /\[\[([^\[\]\n]+)\]\]/g,
+    (_match, body: string) => {
+      const pipe = body.indexOf("|");
+      const display = pipe === -1 ? body : body.slice(pipe + 1);
+      return `<span class="md-wikilink">${display}</span>`;
+    },
+  );
+  out = out.replace(
+    /\[([^\]\n]*)\]\((https?:\/\/[^)\s]+)\)/g,
+    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>',
+  );
+  out = out.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
+  out = out.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+  out = out.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+  // #tag at a word boundary (a lone "#tag" line becomes a full chip).
+  out = out.replace(
+    /(^|\s)(#[A-Za-z0-9][A-Za-z0-9_\/-]*)/g,
+    '$1<span class="md-tag">$2</span>',
+  );
+  return out;
+}
+
+/**
+ * Inline markdown on raw text: code spans and $math$ are split out before
+ * escaping; emphasis and links cannot reach inside them.
+ */
+function renderInline(raw: string): string {
+  return splitInlineSegments(raw)
+    .map((seg) => {
+      if (seg.kind === "code") return `<code>${escapeHtml(seg.value)}</code>`;
+      if (seg.kind === "math") return renderMath(seg.value, false);
+      return styleEscapedText(escapeHtml(seg.value));
     })
     .join("");
 }
@@ -62,6 +132,7 @@ const HR_RE = /^ {0,3}([-*_])[ \t]*\1[ \t]*\1[\s\-*_]*$/;
 const QUOTE_RE = /^ {0,3}>[ \t]?(.*)$/;
 const BULLET_RE = /^ {0,3}([-*+])[ \t]+(.*)$/;
 const ORDERED_RE = /^ {0,3}(\d{1,9})[.)][ \t]+(.*)$/;
+const DISPLAY_MATH_RE = /^\s*\$\$(.+)\$\$\s*$/;
 
 /** A table separator row: `| --- | :---: |` (3+ dashes per column). */
 function isTableSeparator(line: string): boolean {
@@ -95,6 +166,26 @@ export function renderMarkdown(source: string): string {
       continue;
     }
 
+    // $$display math$$ on one line.
+    const displayMath = DISPLAY_MATH_RE.exec(line);
+    if (displayMath) {
+      html.push(`<div class="md-math">${renderMath(displayMath[1], true)}</div>`);
+      i += 1;
+      continue;
+    }
+    // $$display math$$ across lines: raw until the closing $$ line.
+    if (line.trimStart().startsWith("$$")) {
+      i += 1;
+      const body: string[] = [];
+      while (i < lines.length && !lines[i].includes("$$")) {
+        body.push(lines[i]);
+        i += 1;
+      }
+      i += 1; // closing $$ line (or EOF)
+      html.push(`<div class="md-math">${renderMath(body.join("\n"), true)}</div>`);
+      continue;
+    }
+
     // Fenced code block — raw until the closing fence.
     if (FENCE_RE.test(line)) {
       i += 1;
@@ -112,7 +203,7 @@ export function renderMarkdown(source: string): string {
     if (heading) {
       const level = heading[1].length;
       html.push(
-        `<h${level}>${renderInline(escapeHtml(heading[2].trim()))}</h${level}>`,
+        `<h${level}>${renderInline(heading[2].trim())}</h${level}>`,
       );
       i += 1;
       continue;
@@ -135,12 +226,12 @@ export function renderMarkdown(source: string): string {
       }
       html.push(
         `<table><thead><tr>${head
-          .map((cell) => `<th>${renderInline(escapeHtml(cell))}</th>`)
+          .map((cell) => `<th>${renderInline(cell)}</th>`)
           .join("")}</tr></thead><tbody>${rows
           .map(
             (row) =>
               `<tr>${row
-                .map((cell) => `<td>${renderInline(escapeHtml(cell))}</td>`)
+                .map((cell) => `<td>${renderInline(cell)}</td>`)
                 .join("")}</tr>`,
           )
           .join("")}</tbody></table>`,
@@ -158,7 +249,7 @@ export function renderMarkdown(source: string): string {
         i += 1;
       }
       html.push(
-        `<blockquote>${renderInline(escapeHtml(inner.join("\n").trim()))}</blockquote>`,
+        `<blockquote>${renderInline(inner.join("\n").trim())}</blockquote>`,
       );
       continue;
     }
@@ -169,7 +260,7 @@ export function renderMarkdown(source: string): string {
       while (i < lines.length) {
         const m = BULLET_RE.exec(lines[i]);
         if (!m) break;
-        items.push(renderInline(escapeHtml(m[2])));
+        items.push(renderInline(m[2]));
         i += 1;
       }
       html.push(`<ul>${items.map((item) => `<li>${item}</li>`).join("")}</ul>`);
@@ -182,7 +273,7 @@ export function renderMarkdown(source: string): string {
       while (i < lines.length) {
         const m = ORDERED_RE.exec(lines[i]);
         if (!m) break;
-        items.push(renderInline(escapeHtml(m[2])));
+        items.push(renderInline(m[2]));
         i += 1;
       }
       html.push(`<ol>${items.map((item) => `<li>${item}</li>`).join("")}</ol>`);
@@ -197,6 +288,7 @@ export function renderMarkdown(source: string): string {
       const l = lines[i];
       const startsTable =
         isTableRow(l) && i + 1 < lines.length && isTableSeparator(lines[i + 1]);
+      const startsMath = DISPLAY_MATH_RE.test(l) || l.trimStart().startsWith("$$");
       if (
         l.trim() === "" ||
         FENCE_RE.test(l) ||
@@ -205,7 +297,8 @@ export function renderMarkdown(source: string): string {
         QUOTE_RE.test(l) ||
         BULLET_RE.test(l) ||
         ORDERED_RE.test(l) ||
-        startsTable
+        startsTable ||
+        startsMath
       ) {
         break;
       }
@@ -214,11 +307,11 @@ export function renderMarkdown(source: string): string {
     }
     if (para.length === 0) {
       // Safety: whatever this line is, consume it — never loop in place.
-      html.push(`<p>${renderInline(escapeHtml(line.trim()))}</p>`);
+      html.push(`<p>${renderInline(line.trim())}</p>`);
       i += 1;
       continue;
     }
-    html.push(`<p>${renderInline(escapeHtml(para.join(" ")))}</p>`);
+    html.push(`<p>${renderInline(para.join(" "))}</p>`);
   }
 
   return html.join("\n");

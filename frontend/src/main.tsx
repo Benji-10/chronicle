@@ -4,6 +4,9 @@ import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import "./styles.css";
 import "./auth.css";
+// KaTeX's fonts and styles — used by the live preview's $math$ widgets,
+// the retouch review panel and the link-hover preview cards.
+import "katex/dist/katex.min.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
