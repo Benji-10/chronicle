@@ -15,6 +15,14 @@
   --selected: #e6dfd0;
   --danger: #a33d2f;
   --shadow: 0 1px 3px rgba(70, 60, 35, 0.08);
+  /* Callout accents (Obsidian's palette, tuned for the paper theme). */
+  --callout-info: #4a7bb5;
+  --callout-tip: #3e9c7a;
+  --callout-warning: #c07f2a;
+  --callout-danger: #a33d2f;
+  --callout-example: #7a5fb5;
+  --callout-quote: #8d8677;
+  --md-highlight: rgba(230, 190, 80, 0.42);
 }
 
 [data-theme="dark"] {
@@ -28,6 +36,13 @@
   --selected: #3a362e;
   --danger: #e0785f;
   --shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  --callout-info: #6b9fd8;
+  --callout-tip: #4fbf95;
+  --callout-warning: #d99a4e;
+  --callout-danger: #e0785f;
+  --callout-example: #a58ade;
+  --callout-quote: #958d7c;
+  --md-highlight: rgba(200, 160, 60, 0.28);
 }
 
 html,
@@ -535,6 +550,105 @@ textarea:focus {
 .editor-shell .cm-md-table th {
   background: var(--hover);
   font-weight: 600;
+}
+
+/* ==highlights==, #tags, $math$, rules, images and callouts (live preview). */
+
+.editor-shell .cm-md-highlight {
+  background: var(--md-highlight);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.editor-shell .cm-md-tag {
+  color: var(--accent);
+  background: var(--hover);
+  border-radius: 10px;
+  padding: 0 6px;
+  font-size: 0.92em;
+}
+
+.editor-shell .cm-md-math {
+  /* KaTeX supplies its own fonts and sizes; only display math needs space. */
+}
+
+.editor-shell .cm-md-math-display {
+  display: block;
+  text-align: center;
+  padding: 6px 0;
+  overflow-x: auto;
+}
+
+.editor-shell .cm-md-hr {
+  border-bottom: 2px solid var(--border);
+  padding: 3px 0;
+}
+
+.editor-shell .cm-md-image,
+.editor-shell .cm-md-image img {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.editor-shell .cm-md-image img {
+  height: auto;
+  border-radius: 6px;
+  margin: 2px 0;
+}
+
+/* Callouts: > [!type] Title — the type picks the accent colour. */
+
+.editor-shell .cm-md-callout {
+  border-left: 3px solid var(--callout-color, var(--callout-info));
+  padding-left: 10px;
+}
+
+.editor-shell .cm-md-callout-info {
+  --callout-color: var(--callout-info);
+}
+
+.editor-shell .cm-md-callout-tip {
+  --callout-color: var(--callout-tip);
+}
+
+.editor-shell .cm-md-callout-warning {
+  --callout-color: var(--callout-warning);
+}
+
+.editor-shell .cm-md-callout-danger {
+  --callout-color: var(--callout-danger);
+}
+
+.editor-shell .cm-md-callout-example {
+  --callout-color: var(--callout-example);
+}
+
+.editor-shell .cm-md-callout-quote {
+  --callout-color: var(--callout-quote);
+}
+
+.editor-shell .cm-md-callout-first {
+  padding-top: 2px;
+  border-top-left-radius: 4px;
+  border-top-right-radius: 4px;
+}
+
+.editor-shell .cm-md-callout-last {
+  padding-bottom: 2px;
+  border-bottom-left-radius: 4px;
+  border-bottom-right-radius: 4px;
+}
+
+.editor-shell .cm-md-callout-title {
+  font-weight: 700;
+}
+
+/* While Ctrl/Cmd is held over a link, the editor shows the pointer. */
+
+.editor-shell .cm-pointer-cursor,
+.editor-shell .cm-pointer-cursor .cm-content,
+.editor-shell .cm-pointer-cursor .cm-line {
+  cursor: pointer;
 }
 
 /* Formatting toolbar above the editor (Obsidian's editing toolbar). */
@@ -2061,4 +2175,78 @@ iframe#nl-badge-frame {
   border-radius: 10px;
   padding: 0 8px;
   font-size: 0.92em;
+}
+
+.md-render .md-highlight {
+  background: var(--md-highlight);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.md-render .md-math {
+  text-align: center;
+  margin: 8px 0;
+  overflow-x: auto;
+}
+
+/* Link-hover preview card (the editor's page preview). */
+
+.link-preview-pop {
+  position: fixed;
+  z-index: 80;
+  max-height: 340px;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(35, 30, 15, 0.22);
+  overflow: hidden;
+  font-size: 13px;
+  /* The card must never steal the hover or block clicks into the editor. */
+  pointer-events: none;
+}
+
+.link-preview-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.link-preview-head strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.link-preview-path {
+  color: var(--muted);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.link-preview-body {
+  padding: 8px 14px 10px;
+  overflow: hidden;
+  max-height: 260px;
+}
+
+.link-preview-body.link-preview-plain {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.link-preview-body .md-render {
+  line-height: 1.55;
+}
+
+.link-preview-foot {
+  padding: 5px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
 }
