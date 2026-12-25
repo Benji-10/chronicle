@@ -162,19 +162,25 @@ connect everything with Obsidian's full internal-link syntax:
 The editor behaves like Obsidian's: typing `[[` offers the archive's notes
 (and can create a missing one — the part before any `|` alias is the note
 name, and drafting the alias keeps the popup open); typing `#` after a note
-name lists that note's headings; clicking a rendered wikilink follows it
-(**Ctrl/Cmd-click** works on raw syntax too). Blocks the cursor is not in
-render live — headings, emphasis, lists, quotes, tasks and **tables** show
-as they will read (click into a table to edit its raw markdown); a
-formatting toolbar above the editor and **Ctrl/Cmd-B / I / E / K** cover
-the same ground on touch keyboards. In **Explore**, right-click (or the
+name lists that note's headings. **Ctrl/Cmd-click** a link to follow it —
+rendered or raw; a **plain click edits the text right there**, and
+**hovering** a wikilink shows a preview card of the target note (external
+links show their URL; while Ctrl/Cmd is held the cursor turns into a
+pointer). Blocks the cursor is not in render live — headings, emphasis,
+==highlights==, `code` (fenced blocks get language-aware syntax
+highlighting), $LaTeX$ math (`$inline$` and `$$display$$`), #tags,
+~~deletions~~, horizontal rules, images, `> [!callouts]`, quotes, tasks and
+**tables whose cells carry their inline formatting** all show as they will
+read (click into a table to edit its raw markdown); a formatting toolbar
+above the editor and **Ctrl/Cmd-B / I / E / K** cover the same ground on
+touch keyboards. In **Explore**, right-click (or the
 "⋯" button) a note or folder for **Rename / Duplicate / Delete / New note
 here**. Backlinks, broken-link reports and rename-time link rewriting
 understand the heading and alias forms — a rename rewrites
 `[[Old#Heading|text]]` to `[[New#Heading|text]]`. The **Graph** page shows the whole archive as a
 force-directed map (pan, zoom, drag, hover to spotlight a note's
 neighbourhood, click to open) over `GET /api/graph`. Research mode reads
-the link graph too: when a question mentions a person, place or project,
+the link graph too: when a question mentions a person, place, project,
 the notes linked around it are added to the evidence even when their
 wording never matches the question.
 
@@ -286,7 +292,7 @@ scripts/smoke_neon_backend.sh
 
 ## Status
 
-Phase 1 (core diary, #7) and the Phase 2 API work (#9) are merged: the PWA builds on Netlify from `main`, API authentication (scrypt + signed session cookies), the frontend sign-in gate and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in; Khoj/Ollama follow once the VM exists and can be benchmarked (#2). Phase 4 (#4) adds Explore's category/timeline/statistics views, offline capture with synchronisation and conflict handling, the note rename UI, attachment upload and install prompts. Phase 5 (#5) adds the photograph media index: EXIF extraction, the Photos gallery with detail/similar views, date-based retrieval in the journal, text and (optionally, with an embedding model) semantic image search, and Google Takeout import. Phase 3 (#3) delivers the retrieval evaluation harness (golden corpus, judged queries, metrics, regression guard), upgrades search from substring matching to ranked BM25, and adds evidence-based research mode with cancelled-plan separation, date filters and honest recorded-entry counts — semantic embedding benchmarking follows with the Phase 2 VM. The frontend also works before the VM exists: a runtime connection screen points any deployment at a reachable backend, or the app continues in capture-only offline mode (see "Using Chronicle before the cloud VM"). A hosted notes backend (Netlify Functions + Neon Postgres) now also serves the deployed site's own `/api/*` — sign-in, capture, editing and baseline search from any device until the VM exists (same section). Linking is Obsidian-grade: heading links (`[[Note#Heading]]`), same-note links, alias/display text, heading autocomplete, Ctrl/Cmd-click link following, a force-directed graph view over `/api/graph`, and research mode that reads the notes linked around an entity (spec §4.5, §6.4).
+Phase 1 (core diary, #7) and the Phase 2 API work (#9) are merged: the PWA builds on Netlify from `main`, API authentication (scrypt + signed session cookies), the frontend sign-in gate and the full Oracle VM provisioning runbook (`deploy/` + [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) are in; Khoj/Ollama follow once the VM exists and can be benchmarked (#2). Phase 4 (#4) adds Explore's category/timeline/statistics views, offline capture with synchronisation and conflict handling, the note rename UI, attachment upload and install prompts. Phase 5 (#5) adds the photograph media index: EXIF extraction, the Photos gallery with detail/similar views, date-based retrieval in the journal, text and (optionally, with an embedding model) semantic image search, and Google Takeout import. Phase 3 (#3) delivers the retrieval evaluation harness (golden corpus, judged queries, metrics, regression guard), upgrades search from substring matching to ranked BM25, and adds evidence-based research mode with cancelled-plan separation, date filters and honest recorded-entry counts — semantic embedding benchmarking follows with the Phase 2 VM. The frontend also works before the VM exists: a runtime connection screen points any deployment at a reachable backend, or the app continues in capture-only offline mode (see "Using Chronicle before the cloud VM"). A hosted notes backend (Netlify Functions + Neon Postgres) now also serves the deployed site's own `/api/*` — sign-in, capture, editing and baseline search from any device until the VM exists (same section). Linking is Obsidian-grade: heading links (`[[Note#Heading]]`), same-note links, alias/display text, heading autocomplete, Ctrl/Cmd-click link following with hover previews of the target note, a force-directed graph view over `/api/graph`, and research mode that reads the notes linked around an entity (spec §4.5, §6.4). The editor's live preview renders the full default Obsidian syntax: syntax-highlighted code fences, `$LaTeX$` math, ==highlights==, #tags, `> [!callouts]`, images, rules and tables whose cells keep their inline formatting.
 
 ## Licence
 
