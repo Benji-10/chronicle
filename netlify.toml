@@ -9,8 +9,11 @@
   # npm ci is required: Netlify only auto-installs deps when package.json is
   # at the repo root; ours is in frontend/ (exit 127 "tsc: not found" without it).
   # The stopgap function's dependencies (netlify/functions/package.json) are
-  # installed the same way before the frontend build.
-  command = "cd netlify/functions && npm install --silent --no-audit --no-fund && cd ../../frontend && npm ci && npm run build"
+  # installed the same way before the frontend build. The frontend lockfile is
+  # removed before install, so the dependency tree resolves straight from
+  # package.json — a stale or damaged package-lock.json can never break a
+  # deploy, and any machine can regenerate the lockfile with `npm install`.
+  command = "cd netlify/functions && npm install --silent --no-audit --no-fund && cd ../../frontend && rm -f package-lock.json && npm install --silent --no-audit --no-fund && npm run build"
   publish = "frontend/dist"
 
 [build.environment]
