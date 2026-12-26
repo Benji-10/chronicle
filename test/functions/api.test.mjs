@@ -15,18 +15,23 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  chunkNoteBody,
+  completeChat,
   handleApi,
   issueToken,
-  patchUpdated,
-  readAuthConfig,
-  dumpNote,
   parseNote,
-  RETOUCH_SYSTEM_PROMPT,
+  patchUpdated,
+  readAiConfig,
+  readAuthConfig,
+  readEmbeddingsConfig,
+  readWebSearchConfig,
+  webSearchAvailable,
+  bm25Scores,
+  dumpNote,
   RETOUCH_MAX_CHARS,
   RETOUCH_MAX_TOKENS,
-  readAiConfig,
+  RETOUCH_SYSTEM_PROMPT,
   aiAvailable,
-  completeChat,
 } from "../../netlify/functions/_lib.mjs";
 
 const TEST_NOW = 1_800_000_000; // fixed epoch: 2027-01-15T08:40:00Z
@@ -40,14 +45,118 @@ const PY_PASSWORD = "correct horse battery staple";
 const PY_TOKEN =
   "v1.2000000000.LXzVgXiSvTbemO-9dgh0xQ8cqs3x-VAx9CyEtLHwwUg";
 
+/** Euclidean cosine between two equal-length vectors. */
+function cosine(a, b) {
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  return dot / (Math.sqrt(na) * Math.sqrt(nb) || 1);
+}
+
 /** In-memory repository implementing the same interface as makeSqlRepo. */
 function makeFakeRepo(seed = []) {
   const notes = new Map(seed.map(([path, content]) => [path, content]));
   const failures = [];
+  const chunks = new Map(); // path → [{chunk_index, content, chunk_hash, embedding}]
+  const jobs = new Map(); // id → job row
   let clock = TEST_NOW;
   return {
+    notes,
     tick(seconds) {
       clock += seconds;
+    },
+    // --- semantic index (note_chunks) --------------------------------
+    chunks,
+    async listChunkRows(path) {
+      return [...(chunks.get(path) ?? [])];
+    },
+    async replaceChunks(path, rows) {
+      chunks.set(
+        path,
+        rows.map((row) => ({
+          chunk_index: row.index,
+          content: row.content,
+          chunk_hash: row.hash,
+          embedding: row.embedding ?? null,
+        })),
+      );
+    },
+    async deleteChunks(path) {
+      chunks.delete(path);
+    },
+    async renameChunks(oldPath, newPath) {
+      if (chunks.has(oldPath)) {
+        chunks.set(newPath, chunks.get(oldPath));
+        chunks.delete(oldPath);
+      }
+    },
+    async countChunks() {
+      let count = 0;
+      for (const rows of chunks.values()) {
+        count += rows.filter((row) => Array.isArray(row.embedding)).length;
+      }
+      return count;
+    },
+    async searchChunksByVector(vector, limit) {
+      const all = [];
+      for (const [path, rows] of chunks) {
+        for (const row of rows) {
+          if (!Array.isArray(row.embedding)) continue;
+          all.push({
+            path,
+            chunk_index: row.chunk_index,
+            content: row.content,
+            sim: cosine(vector, row.embedding),
+          });
+        }
+      }
+      all.sort((a, b) => b.sim - a.sim);
+      return all.slice(0, limit);
+    },
+    // --- research jobs -----------------------------------------------
+    jobs,
+    async createResearchJob(job) {
+      jobs.set(job.id, {
+        attempts: 0,
+        error: null,
+        plan: null,
+        report: null,
+        sources: [],
+        progress: {},
+        ...job,
+        include_web: Boolean(job.include_web),
+        created_at: new Date(clock * 1000).toISOString(),
+        updated_at: new Date(clock * 1000).toISOString(),
+        lease_expires_at: null,
+      });
+    },
+    async getResearchJob(id) {
+      return jobs.get(id) ?? null;
+    },
+    async updateResearchJob(id, patch) {
+      const row = jobs.get(id);
+      if (!row) return;
+      Object.assign(row, patch, {
+        updated_at: new Date(clock * 1000).toISOString(),
+      });
+      if ("lease_expires_at" in patch) {
+        row.lease_expires_at = patch.lease_expires_at
+          ? new Date(patch.lease_expires_at).toISOString()
+          : null;
+      }
+    },
+    async listResearchJobs(limit) {
+      return [...jobs.values()]
+        .sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1))
+        .slice(0, limit);
+    },
+    async deleteResearchJob(id) {
+      jobs.delete(id);
     },
     async listNotes() {
       return [...notes.entries()]
@@ -96,7 +205,7 @@ function authConfig(overrides = {}) {
 }
 
 async function call(method, path, opts = {}) {
-  const { body, headers = {}, repo, auth, now, context, ai } = opts;
+  const { body, headers = {}, repo, auth, now, context, ai, embeddings, web, indexer } = opts;
   const init = { method, headers: { ...headers } };
   if (body !== undefined) {
     init.headers = { "content-type": "application/json", ...headers };
@@ -111,6 +220,9 @@ async function call(method, path, opts = {}) {
       context,
       // undefined → the router falls back to readAiConfig(process.env)
       ai,
+      embeddings,
+      web,
+      indexer,
     },
   );
   const json = await response.json().catch(() => null);
@@ -181,19 +293,24 @@ test("unknown paths give a JSON 404; wrong methods give 405 (signed in)", async 
   assert.deepEqual(wrong.json, { detail: "Method Not Allowed" });
 });
 
-test("photos, attachments and research answer a clear 501 (when signed in)", async () => {
+test("photos and attachments answer a clear 501; research is a real route now", async () => {
   const session = await signed();
   for (const path of [
     "/api/photos",
     "/api/photos/status",
     "/api/photo?path=x.jpg",
-    "/api/research?q=anything",
     "/api/attachments",
   ]) {
     const res = await call("GET", path, { headers: session.headers });
     assert.equal(res.status, 501, path);
     assert.match(res.json.detail, /not implemented on the Neon Functions backend/);
   }
+  // Research mode is implemented (durable jobs): the bare GET that the old
+  // frontend used now answers 405 — POST /api/research creates a job.
+  const research = await call("GET", "/api/research?q=anything", {
+    headers: session.headers,
+  });
+  assert.equal(research.status, 405);
 });
 
 // ---------------------------------------------------------------------------
@@ -1012,23 +1129,44 @@ test("ai status reports disabled until a provider is configured", async () => {
   const res = await call("GET", "/api/ai/status", {
     headers: session.headers,
     ai: off,
+    embeddings: readEmbeddingsConfig({}),
+    web: readWebSearchConfig({}),
   });
   assert.equal(res.status, 200);
-  assert.deepEqual(res.json, { enabled: false, model: null });
+  assert.deepEqual(res.json, {
+    enabled: false,
+    model: null,
+    chat: false,
+    research: false,
+    embeddings: { enabled: false, model: null, dim: 768 },
+    web_search: {
+      enabled: true,
+      provider: "wikipedia", // the keyless default is always live
+    },
+  });
 
   assert.equal(aiAvailable(off), false);
   assert.equal(aiAvailable({ apiKey: "sk-1", model: "m" }), true);
   assert.equal(aiAvailable({ complete: async () => "x" }), true);
 });
 
-test("ai status reports the configured model", async () => {
+test("ai status reports the configured models and providers", async () => {
   const session = await signed();
   const res = await call("GET", "/api/ai/status", {
     headers: session.headers,
     ai: { complete: async () => "x", model: "mini-test" },
+    embeddings: { embed: async () => [], model: "emb-test" },
+    web: { provider: "brave", apiKey: "x" },
   });
   assert.equal(res.status, 200);
-  assert.deepEqual(res.json, { enabled: true, model: "mini-test" });
+  assert.deepEqual(res.json, {
+    enabled: true,
+    model: "mini-test",
+    chat: true,
+    research: true,
+    embeddings: { enabled: true, model: "emb-test", dim: 768 },
+    web_search: { enabled: true, provider: "brave" },
+  });
 });
 
 test("ai endpoints sit behind the session gate", async () => {
@@ -1247,4 +1385,467 @@ test("completeChat maps provider errors and timeouts", async () => {
       ),
     (err) => err.status === 504 && /timed out/.test(err.detail),
   );
+});
+
+// ---------------------------------------------------------------------------
+// Semantic index — chunking, embeddings, hybrid search, indexing hooks
+
+const EMBED_LEN = 768;
+
+/** Deterministic 768-dim unit vectors keyed on the first known keyword. */
+const EMBED_KEYS = ["jane", "tokyo", "ramen", "scratch"];
+function fakeEmbed(texts) {
+  return texts.map((text) => {
+    const lower = String(text).toLowerCase();
+    const key = EMBED_KEYS.find((word) => lower.includes(word)) ?? "default";
+    let h = 0;
+    for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) | 0;
+    const vec = new Array(EMBED_LEN).fill(0);
+    vec[Math.abs(h) % EMBED_LEN] = 1;
+    return vec;
+  });
+}
+
+test("chunkNoteBody is heading-aware, prefixed and deterministic", () => {
+  const content =
+    "---\ntype: daily\ndate: 2027-01-15\n---\n\n" +
+    "# Friday\n\nFirst paragraph about ramen.\n\nSecond paragraph.\n\n" +
+    "## Places\n\nA section about Tokyo.\n\nMore about Tokyo trains.\n\n" +
+    "### Trains\n\nThe Yamanote line.\n";
+  const chunks = chunkNoteBody("Daily/2027/01/2027-01-15.md", content);
+  assert.ok(chunks.length >= 3);
+  assert.ok(
+    chunks.every((chunk) => chunk.content.startsWith("# Friday")),
+    "every chunk carries the note title",
+  );
+  const places = chunks.find((chunk) => chunk.content.includes("Tokyo trains"));
+  assert.ok(places.content.startsWith("# Friday > Places"));
+  const trains = chunks.find((chunk) => chunk.content.includes("Yamanote"));
+  assert.ok(trains.content.startsWith("# Friday > Places > Trains"));
+  assert.ok(
+    chunks.every((chunk) => typeof chunk.hash === "string" && chunk.hash.length === 64),
+  );
+  // Deterministic: identical input → identical chunk list (regenerable index).
+  assert.deepEqual(chunkNoteBody("Daily/2027/01/2027-01-15.md", content), chunks);
+  // An empty note still indexes — the title alone.
+  const empty = chunkNoteBody("Inbox/Empty.md", "---\ntype: index\n---\n\n# Empty\n");
+  assert.equal(empty.length, 1);
+  assert.match(empty[0].content, /^# Empty/);
+});
+
+test("readEmbeddingsConfig falls back to the AI vars and picks the host's model", () => {
+  const gemini = readEmbeddingsConfig({
+    CHRONICLE_AI_API_KEY: "AQ.gemini-key",
+    CHRONICLE_AI_BASE_URL: "https://generativelanguage.googleapis.com",
+  });
+  assert.equal(gemini.apiKey, "AQ.gemini-key");
+  assert.equal(gemini.model, "text-embedding-004"); // Gemini host default
+  assert.equal(gemini.dim, 768);
+
+  const openai = readEmbeddingsConfig({
+    CHRONICLE_AI_API_KEY: "sk-openai",
+    CHRONICLE_AI_BASE_URL: "https://api.openai.com/v1",
+  });
+  assert.equal(openai.model, "text-embedding-3-small");
+
+  const custom = readEmbeddingsConfig({
+    CHRONICLE_EMBEDDINGS_API_KEY: "emb-key",
+    CHRONICLE_EMBEDDINGS_BASE_URL: "https://jina.example/v1/",
+    CHRONICLE_EMBEDDINGS_MODEL: "jina-embeddings-v3",
+    CHRONICLE_EMBEDDINGS_TIMEOUT_MS: "999999",
+  });
+  assert.equal(custom.apiKey, "emb-key");
+  assert.equal(custom.baseUrl, "https://jina.example/v1"); // trimmed
+  assert.equal(custom.model, "jina-embeddings-v3");
+  assert.equal(custom.timeoutMs, 55000); // clamped
+});
+
+test("search stays the substring baseline when embeddings are off", async () => {
+  const session = await signed();
+  const res = await call("GET", "/api/search?q=paris", {
+    headers: session.headers,
+    repo: session.repo,
+    embeddings: readEmbeddingsConfig({}),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.length, 0); // no note contains "paris"
+  assert.deepEqual(res.json, []);
+});
+
+test("hybrid search merges pgvector and BM25 ranks (RRF), citing chunk snippets", async () => {
+  const repo = makeFakeRepo([
+    ["People/Jane.md", "---\ntype: person\n---\n\n# Jane\n\nLoves ramen nights in Tokyo.\n"],
+    ["Places/Tokyo.md", "---\ntype: place\n---\n\n# Tokyo\n\nThe city, trains and ramen.\n"],
+    ["Scratch.md", "# Scratch\n\nNothing about food here.\n"],
+  ]);
+  // Pre-index: every chunk gets a deterministic fake vector keyed on the
+  // note title's first word, so "Tokyo"-chunks are near a Tokyo query.
+  const session = await signed({ repo });
+  for (const [path, content] of [...repo.notes]) {
+    await call("POST", "/api/ai/reindex", {
+      headers: session.headers,
+      repo,
+      embeddings: { embed: fakeEmbed, model: "fake-embed" },
+    });
+  }
+  assert.ok((await repo.countChunks()) >= 3, "chunks were embedded");
+
+  const res = await call("GET", "/api/search?q=Tokyo+ramen", {
+    headers: session.headers,
+    repo,
+    embeddings: { embed: fakeEmbed, model: "fake-embed" },
+  });
+  assert.equal(res.status, 200);
+  const paths = res.json.map((hit) => hit.path);
+  assert.equal(paths.length, 2);
+  assert.ok(paths.includes("Places/Tokyo.md"));
+  assert.ok(paths.includes("People/Jane.md"));
+  // Ranked, positive RRF scores, snippet from the best-matching chunk.
+  for (const hit of res.json) {
+    assert.ok(hit.score > 0);
+    assert.ok(hit.snippet.length > 0);
+  }
+});
+
+test("writes trigger the indexer hooks (create, save, capture, rename, delete)", async () => {
+  const repo = makeFakeRepo([
+    ["Places/Paris.md", "---\ntype: place\n---\n\n# Paris\n\nThe city.\n"],
+  ]);
+  const session = await signed({ repo });
+  const events = [];
+  const indexer = {
+    noteChanged: (path) => events.push(["changed", path]),
+    noteDeleted: (path) => events.push(["deleted", path]),
+    noteRenamed: (oldPath, newPath) => events.push(["renamed", oldPath, newPath]),
+  };
+  const extra = { headers: session.headers, repo, indexer };
+  const now = { now: TEST_NOW };
+
+  await json("POST", "/api/notes", { path: "Inbox/New.md", content: "hello" }, extra);
+  await json("PUT", "/api/note", { path: "Inbox/New.md", content: "hello v2" }, extra);
+  await json("POST", "/api/quick-capture", {
+    text: "captured", destination: null, client_date: "2027-02-03", client_time: "09:00",
+  }, extra);
+  await json("POST", "/api/notes/rename", {
+    old_path: "Places/Paris.md", new_path: "Places/France/Paris.md",
+  }, extra);
+  await call("DELETE", "/api/note?path=Inbox/New.md", extra);
+
+  assert.deepEqual(events, [
+    ["changed", "Inbox/New.md"],
+    ["changed", "Inbox/New.md"],
+    ["changed", "Daily/2027/02/2027-02-03.md"],
+    ["renamed", "Places/Paris.md", "Places/France/Paris.md"],
+    ["deleted", "Inbox/New.md"],
+  ]);
+});
+
+test("POST /ai/reindex batches and is resumable; 503 when embeddings are off", async () => {
+  const session = await signed();
+  const off = await call("POST", "/api/ai/reindex", {
+    headers: session.headers,
+    embeddings: readEmbeddingsConfig({}),
+  });
+  assert.equal(off.status, 503);
+  assert.match(off.json.detail, /CHRONICLE_EMBEDDINGS_API_KEY/);
+
+  const repo = makeFakeRepo([
+    ["Inbox/A.md", "# A\n\nAlpha.\n"],
+    ["Inbox/B.md", "# B\n\nBeta.\n"],
+  ]);
+  const session2 = await signed({ repo });
+  const embeddings = { embed: fakeEmbed, model: "fake-embed" };
+  const first = await call("POST", "/api/ai/reindex", {
+    headers: session2.headers,
+    repo,
+    embeddings,
+  });
+  assert.equal(first.status, 200);
+  assert.equal(first.json.total, 2);
+  assert.equal(first.json.remaining, 0);
+  assert.equal(first.json.processed, 2);
+  assert.equal(first.json.failed, 0);
+  assert.ok(first.json.changed > 0);
+});
+
+// ---------------------------------------------------------------------------
+// AI chat — RAG over the archive with citations
+
+test("chat sits behind the session gate and 503s when unconfigured", async () => {
+  const anonymous = await json("POST", "/api/ai/chat", { message: "hi" });
+  assert.equal(anonymous.status, 401);
+
+  const session = await signed();
+  const off = await json("POST", "/api/ai/chat", { message: "hi" }, {
+    headers: session.headers,
+    ai: readAiConfig({}),
+  });
+  assert.equal(off.status, 503);
+  assert.match(off.json.detail, /CHRONICLE_AI_API_KEY/);
+});
+
+test("chat answers from retrieved notes with numbered citations", async () => {
+  const repo = makeFakeRepo([
+    ["People/Jane.md", "---\ntype: person\n---\n\n# Jane\n\nLoves ramen nights in Tokyo.\n"],
+  ]);
+  const session = await signed({ repo });
+  let captured = null;
+  const ai = {
+    model: "mini-test",
+    async complete(system, user) {
+      captured = { system, user };
+      return "Jane loves ramen nights in Tokyo [1].";
+    },
+  };
+  const res = await json(
+    "POST",
+    "/api/ai/chat",
+    { message: "what does jane love?" },
+    { headers: session.headers, repo, ai },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.json.reply, "Jane loves ramen nights in Tokyo [1].");
+  assert.equal(res.json.model, "mini-test");
+  assert.equal(res.json.citations.length, 1);
+  assert.equal(res.json.citations[0].n, 1);
+  assert.equal(res.json.citations[0].path, "People/Jane.md");
+  assert.equal(res.json.citations[0].title, "Jane");
+  // The system prompt carried the excerpt with its source path.
+  assert.match(captured.system, /chat companion of Chronicle/);
+  assert.match(captured.system, /\[1\] Jane \(People\/Jane\.md\)/);
+  assert.match(captured.user, /what does jane love\?/);
+});
+
+test("chat keeps conversation context and validates the input", async () => {
+  const repo = makeFakeRepo([
+    ["People/Jane.md", "---\ntype: person\n---\n\n# Jane\n\nLoves ramen nights.\n"],
+  ]);
+  const session = await signed({ repo });
+  let seenUser = null;
+  const ai = {
+    async complete(system, user) {
+      seenUser = user;
+      return "Follow-up kept.";
+    },
+  };
+  const extra = { headers: session.headers, repo, ai };
+  const ok = await json(
+    "POST",
+    "/api/ai/chat",
+    {
+      message: "and when did we last meet?",
+      history: [
+        { role: "user", content: "who is jane?" },
+        { role: "assistant", content: "a friend [1]." },
+        { role: "bogus", content: "dropped" },
+      ],
+    },
+    extra,
+  );
+  assert.equal(ok.status, 200);
+  // History travels in one flattened user turn (old-style injection).
+  assert.match(seenUser, /User: who is jane\?/);
+  assert.match(seenUser, /Assistant: a friend \[1\]\./);
+  assert.match(seenUser, /and when did we last meet\?/);
+
+  const missing = await json("POST", "/api/ai/chat", {}, extra);
+  assert.equal(missing.status, 400);
+  const blank = await json("POST", "/api/ai/chat", { message: "  " }, extra);
+  assert.equal(blank.status, 400);
+  const tooLong = await json(
+    "POST",
+    "/api/ai/chat",
+    { message: "x".repeat(4001) },
+    extra,
+  );
+  assert.equal(tooLong.status, 413);
+});
+
+// ---------------------------------------------------------------------------
+// Research mode — durable jobs, notes + web, cited reports
+
+function researchAi(plan, report) {
+  return {
+    model: "mini-test",
+    async complete(system) {
+      if (system.includes("plan research")) return plan;
+      if (system.includes("research briefs")) return report;
+      throw new Error(`unexpected prompt: ${system.slice(0, 40)}`);
+    },
+  };
+}
+
+test("research: full job lifecycle — plan, notes, web, report, done", async () => {
+  const repo = makeFakeRepo([
+    ["Daily/2027/01/2027-01-15.md", "---\ntype: daily\n---\n\n# Day\n\nRamen at Ichiran with Jane.\n"],
+  ]);
+  const session = await signed({ repo });
+  const ai = researchAi(
+    '{"note_queries": ["ramen"], "web_queries": ["tonkotsu ramen"]}',
+    "## Summary\nRamen night [1]; the web agrees [2].\n\n## Gaps\nNothing else recorded.\n",
+  );
+  const web = {
+    async search(query) {
+      assert.equal(query, "tonkotsu ramen");
+      return [
+        { title: "Tonkotsu - Wikipedia", url: "https://en.wikipedia.org/wiki/Tonkotsu", snippet: "A pork-bone broth." },
+      ];
+    },
+  };
+  const extra = { headers: session.headers, repo, ai, web };
+
+  const created = await json("POST", "/api/research", { query: "ramen nights" }, extra);
+  assert.equal(created.status, 202);
+  assert.equal(created.json.status, "running");
+  assert.equal(created.json.progress.phase, "notes");
+  assert.deepEqual(created.json.plan, {
+    note_queries: ["ramen"],
+    web_queries: ["tonkotsu ramen"],
+  });
+
+  // Notes phase: BM25 (no embeddings) pulls the daily note in as source [1].
+  const notes = await json("POST", `/api/research/jobs/${created.json.id}/step`, {}, extra);
+  assert.equal(notes.status, 200);
+  assert.equal(notes.json.progress.phase, "web");
+  assert.ok(notes.json.sources.some((s) => s.kind === "note" && s.path === "Daily/2027/01/2027-01-15.md"));
+
+  // Web phase: the injected provider contributes source [2].
+  const webStep = await json("POST", `/api/research/jobs/${created.json.id}/step`, {}, extra);
+  assert.equal(webStep.status, 200);
+  assert.equal(webStep.json.progress.phase, "synthesis");
+  assert.ok(webStep.json.sources.some((s) => s.kind === "web" && s.url.includes("Tonkotsu")));
+
+  // Synthesis: the report lands with citations mapped to both kinds.
+  const done = await json("POST", `/api/research/jobs/${created.json.id}/step`, {}, extra);
+  assert.equal(done.status, 200);
+  assert.equal(done.json.status, "done");
+  assert.match(done.json.report, /^## Summary/);
+  const cited = done.json.sources;
+  assert.equal(cited.length, 2);
+  assert.equal(cited[0].kind, "note");
+  assert.equal(cited[0].path, "Daily/2027/01/2027-01-15.md");
+  assert.equal(cited[1].kind, "web");
+  assert.equal(cited[1].url, "https://en.wikipedia.org/wiki/Tonkotsu");
+  assert.ok(cited.every((s) => typeof s.n === "number" && s.snippet));
+
+  // The job is readable, listed, and stepping a finished job is a no-op.
+  const fetched = await call("GET", `/api/research/jobs/${created.json.id}`, extra);
+  assert.equal(fetched.status, 200);
+  assert.equal(fetched.json.status, "done");
+  const list = await call("GET", "/api/research/jobs", extra);
+  assert.equal(list.json.jobs.length, 1);
+  assert.equal(list.json.jobs[0].id, created.json.id);
+  const idle = await json("POST", `/api/research/jobs/${created.json.id}/step`, {}, extra);
+  assert.equal(idle.status, 200);
+  assert.equal(idle.json.status, "done");
+});
+
+test("research: validation, unconfigured 503, cancel, lease guard, 404s", async () => {
+  const session = await signed();
+  const off = await json("POST", "/api/research", { query: "anything" }, {
+    headers: session.headers,
+    ai: readAiConfig({}),
+  });
+  assert.equal(off.status, 503);
+
+  const repo = makeFakeRepo([
+    ["Daily/2027/01/2027-01-15.md", "# Day\n\nRamen.\n"],
+  ]);
+  const session2 = await signed({ repo });
+  const ai = researchAi('{"note_queries": ["q"], "web_queries": []}', "## Summary\n");
+  const extra = { headers: session2.headers, repo, ai, web: { provider: "none" } };
+  const short = await json("POST", "/api/research", { query: "x" }, extra);
+  assert.equal(short.status, 400);
+  const missing = await json("POST", "/api/research", {}, extra);
+  assert.equal(missing.status, 400);
+
+  const created = await json("POST", "/api/research", { query: "my ramen history" }, extra);
+  assert.equal(created.status, 202);
+  // include_web defaults to the availability of a web provider: none → off.
+  assert.equal(created.json.include_web, false);
+
+  // An active lease (a step crashed mid-flight) answers 409 until it expires.
+  await repo.updateResearchJob(created.json.id, {
+    lease_expires_at: (TEST_NOW + 20) * 1000,
+  });
+  const clashed = await json("POST", `/api/research/jobs/${created.json.id}/step`, {}, extra);
+  assert.equal(clashed.status, 409);
+  assert.equal(clashed.headers.get("retry-after"), "5");
+
+  const cancelled = await call("DELETE", `/api/research/jobs/${created.json.id}`, extra);
+  assert.equal(cancelled.status, 200);
+  assert.deepEqual(cancelled.json, { cancelled: true });
+  const afterCancel = await call("GET", `/api/research/jobs/${created.json.id}`, extra);
+  assert.equal(afterCancel.json.status, "cancelled");
+
+  const notFound = await call("GET", "/api/research/jobs/00000000-0000-0000-0000-000000000000", extra);
+  assert.equal(notFound.status, 404);
+  const badStep = await json("POST", "/api/research/jobs/00000000-0000-0000-0000-000000000000/step", {}, extra);
+  assert.equal(badStep.status, 404);
+});
+
+test("research: a failing step marks the job failed with the honest message", async () => {
+  const repo = makeFakeRepo([["Daily/2027/01/2027-01-15.md", "# Day\n\nRamen.\n"]]);
+  const session = await signed({ repo });
+  const ai = {
+    model: "mini-test",
+    async complete() {
+      throw new Error("model exploded");
+    },
+  };
+  const created = await json("POST", "/api/research", { query: "ramen nights" }, {
+    headers: session.headers,
+    repo,
+    ai,
+  });
+  // Planning failed inline → the 502 surfaces on the create call itself.
+  assert.equal(created.status, 502);
+  assert.match(created.json.detail, /model exploded|research step failed/);
+});
+
+// ---------------------------------------------------------------------------
+// Web search providers
+
+test("readWebSearchConfig defaults to keyless wikipedia; availability rules", () => {
+  const defaults = readWebSearchConfig({});
+  assert.deepEqual(defaults, {
+    provider: "wikipedia",
+    apiKey: null,
+    count: 5,
+    timeoutMs: 7000,
+  });
+  assert.equal(webSearchAvailable(defaults), true); // keyless
+
+  const brave = readWebSearchConfig({
+    CHRONICLE_WEB_SEARCH_PROVIDER: "brave",
+  });
+  assert.equal(webSearchAvailable(brave), false); // key missing
+  brave.apiKey = "brave-key";
+  assert.equal(webSearchAvailable(brave), true);
+
+  const tavily = readWebSearchConfig({
+    CHRONICLE_WEB_SEARCH_PROVIDER: "tavily",
+    CHRONICLE_WEB_SEARCH_KEY: "tvly-1",
+    CHRONICLE_WEB_SEARCH_COUNT: "99",
+  });
+  assert.equal(tavily.count, 8); // clamped
+  assert.equal(webSearchAvailable(tavily), true);
+
+  const none = readWebSearchConfig({ CHRONICLE_WEB_SEARCH_PROVIDER: "none" });
+  assert.equal(webSearchAvailable(none), false);
+
+  const unknown = readWebSearchConfig({ CHRONICLE_WEB_SEARCH_PROVIDER: "duckduckgo" });
+  assert.equal(unknown.provider, "wikipedia"); // unknown falls back
+});
+
+test("bm25 ranks keyword matches above non-matches", () => {
+  const notes = [
+    { path: "A.md", content: "ramen ramen ramen in Tokyo" },
+    { path: "B.md", content: "ramen once" },
+    { path: "C.md", content: "pasta in Rome" },
+  ];
+  const ranked = bm25Scores(notes, "ramen");
+  assert.deepEqual(ranked.map((r) => r.path), ["A.md", "B.md"]);
+  assert.ok(ranked[0].score > ranked[1].score);
+  assert.deepEqual(bm25Scores(notes, "unmatchable"), []);
 });
