@@ -23,7 +23,9 @@ changes.
 | Notes list, folder tree, backlinks, broken links, related notes | works (same resolution order: path → alias → unique bare name) |
 | Explore statistics (streaks, words, mentions, top links) | works |
 | AI retouch (rewrite rough notes into good prose) | **optional** — works once `CHRONICLE_AI_API_KEY` is set; the button stays hidden otherwise |
-| Search (BM25), Research mode | **not implemented** — returns an honest 501; they stay on the Phase 2 stack |
+| Search | works — keyword baseline always; **hybrid** (pgvector semantic + BM25, RRF-fused) once embeddings are configured |
+| AI chat (ask your archive, answers cite their notes) | **optional** — needs `CHRONICLE_AI_API_KEY`; works with or without embeddings (keyword retrieval degrades gracefully) |
+| Research mode (notes + web, cited reports, durable jobs) | **optional** — needs `CHRONICLE_AI_API_KEY`; web sources need a provider (Wikipedia is keyless), notes-only research works without one |
 | Attachments, photographs, Takeout import | **not implemented** — 501; media lives in `Attachments/` on the VM |
 
 ## Setup (one-time, ~10 minutes)
@@ -108,6 +110,90 @@ instructs the model to preserve every fact, `[[wikilink]]` and heading, and
 to answer only with the rewritten markdown — but a language model can
 still make mistakes, which is exactly why nothing is applied without the
 review step. Entries over 16 000 characters are refused with a 413.
+
+## AI capabilities
+
+Retouch, chat, semantic search and research share one provider abstraction:
+an OpenAI-compatible chat-completions endpoint, with Google AI Studio
+(Gemini) special-cased to its native API — the same four `CHRONICLE_AI_*`
+variables as retouch drive everything. All of it stays off until a key is
+configured; every feature degrades honestly (hidden buttons, keyword
+search, notes-only research) rather than half-working.
+
+| Variable | Value |
+| ----- | ----- |
+| `CHRONICLE_AI_API_KEY` | any OpenAI-compatible key, or a Google AI Studio (Gemini) key |
+| `CHRONICLE_AI_MODEL` | default `gpt-4o-mini` (for Gemini e.g. `gemini-3.1-flash-lite`) |
+| `CHRONICLE_AI_BASE_URL` | default `https://api.openai.com/v1`; a Google AI Studio URL routes to Gemini's native API |
+| `CHRONICLE_AI_TIMEOUT_MS` | default `9000` — keep under the function limit |
+
+### Semantic search (pgvector on Neon)
+
+Notes are chunked deterministically (title + heading trail prefixed), each
+chunk is embedded and stored in `note_chunks` with a content hash, and
+search fuses pgvector cosine neighbours with an in-function BM25 rank by
+reciprocal-rank fusion. Indexing runs *after* the save response via the
+platform's `waitUntil`, so saving never waits on the embedding provider;
+a provider outage is logged and skipped, never a failed save.
+
+| Variable | Value |
+| ----- | ----- |
+| `CHRONICLE_EMBEDDINGS_API_KEY` | falls back to `CHRONICLE_AI_API_KEY` — one AI Studio key covers everything |
+| `CHRONICLE_EMBEDDINGS_BASE_URL` | falls back to `CHRONICLE_AI_BASE_URL` |
+| `CHRONICLE_EMBEDDINGS_MODEL` | Gemini host default `text-embedding-004`, otherwise `text-embedding-3-small` (both projected to 768 dimensions, the fixed column size) |
+| `CHRONICLE_EMBEDDINGS_TIMEOUT_MS` | default `9000` |
+
+`note_chunks` is a derived, disposable index: chunks are recomputed from
+`notes.content`, unchanged chunks (by hash) are never re-embedded, and
+`POST /api/ai/reindex` rebuilds everything in batches sized for the
+function time limit (call it repeatedly until `remaining` is 0 — the
+Search page has a button for exactly that). Changing the embedding model
+means dropping `note_chunks` and reindexing; the notes themselves are
+never touched. Markdown stays the single source of truth.
+
+### AI chat
+
+`POST /api/ai/chat` retrieves the most relevant note excerpts (hybrid when
+embeddings are on, BM25 otherwise), answers with inline `[n]` citations,
+and the UI links every citation back into the archive. Follow-ups keep
+context: the client sends the recent conversation with each message, so
+the server stays stateless (the history is cached in `localStorage`, and
+nothing about a chat is ever stored in the database).
+
+### Research mode
+
+A research question becomes a durable job in the `research_jobs` table:
+planning (the model decomposes it into note and web lookups), searching
+your notes, searching the web, and writing the cited report each advance
+by ONE step per `POST /api/research/jobs/{id}/step` — every step fits
+inside the serverless function limit, so jobs survive closed tabs and
+redeploys (the Search page resumes an unfinished job from its list). The
+final report cites `[n]` sources that are both Chronicle notes (internal
+links) and web pages (external links), and separates what your notes
+record from what the web says.
+
+| Variable | Value |
+| ----- | ----- |
+| `CHRONICLE_WEB_SEARCH_PROVIDER` | `wikipedia` (default — keyless, official API), `brave`, `tavily` or `none` |
+| `CHRONICLE_WEB_SEARCH_KEY` | required for brave/tavily (both have free tiers) |
+| `CHRONICLE_WEB_SEARCH_COUNT` | results per query, default 5 (max 8) |
+
+### Free-tier honesty
+
+- Netlify's free plan has no background functions: research steps are
+  client-driven, and embedding work rides `waitUntil` — a ~10 s budget per
+  invocation either way. Long reports are bounded by the provider timeout;
+  raise `CHRONICLE_AI_TIMEOUT_MS` only if Netlify support bumps the
+  function limit.
+- Wikipedia is the keyless default for web research — an encyclopaedia,
+  not the open web. Brave (2,000 req/month) and Tavily (1,000
+  credits/month) both have free tiers and plug in with one key each.
+- Embeddings fall back to the retouch key: a Google AI Studio key gives
+  free chat, research and `text-embedding-004` embeddings in one
+  configuration. OpenAI-compatible embedding providers work too — anything
+  speaking `/embeddings`.
+- `research_jobs` rows persist (capped to the recent 20 in the UI) — the
+  questions and reports are personal data like the notes themselves.
 
 ## Security notes
 
