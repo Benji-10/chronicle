@@ -1,22 +1,25 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
+import ChatPanel from "../components/ChatPanel";
+import ResearchPanel from "../components/ResearchPanel";
 import type {
+  AiStatus,
   MediaPhoto,
   PhotoSearchResult,
-  ResearchResult,
   SearchHit,
 } from "../types";
 
-type Mode = "notes" | "research";
+type Mode = "notes" | "chat" | "research";
 
 /**
- * Search across notes and photographs, plus research mode (Phase 3, spec
- * §6.4–6.5): ask a question, get an evidence-first answer whose summary
- * counts only *recorded* entries, separates cancelled plans, and links
- * every supporting record to its source note. Semantic embedding retrieval
- * arrives with Khoj in Phase 2; until then both modes are lexical (BM25).
+ * Search across notes and photographs, chat with the archive, and run
+ * durable research jobs (spec §6.4–6.5). Notes search is hybrid —
+ * pgvector semantic retrieval fused with BM25 keyword ranking once the
+ * backend has embeddings configured; until then it is the lexical
+ * baseline, and the hint line says which is live. Chat and research are
+ * gated on /api/ai/status and hide their configuration guidance inline.
  */
 export default function Search() {
   const [mode, setMode] = useState<Mode>("notes");
@@ -25,26 +28,35 @@ export default function Search() {
   const [photoResults, setPhotoResults] = useState<PhotoSearchResult | null>(
     null,
   );
-  const [research, setResearch] = useState<ResearchResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    api
+      .aiStatus()
+      .then(setAiStatus)
+      .catch(() => setAiStatus(null));
+  }, []);
 
   const run = async (event: FormEvent) => {
     event.preventDefault();
     const q = query.trim();
     if (!q || busy) return;
     setBusy(true);
+    setError(null);
     try {
-      if (mode === "research") {
-        setResearch(await api.research(q));
-      } else {
-        const [notes, photos] = await Promise.all([
-          api.search(q),
-          api.photoSearch(q).catch(() => null),
-        ]);
-        setHits(notes);
-        setPhotoResults(photos);
-      }
+      const [notes, photos] = await Promise.all([
+        api.search(q),
+        api.photoSearch(q).catch(() => null),
+      ]);
+      setHits(notes);
+      setPhotoResults(photos);
+    } catch (err) {
+      setHits(null);
+      setPhotoResults(null);
+      setError(err instanceof Error ? err.message : "The search failed.");
     } finally {
       setBusy(false);
     }
@@ -53,15 +65,13 @@ export default function Search() {
   const switchMode = (next: Mode) => {
     setMode(next);
     setHits(null);
-    setResearch(null);
     setPhotoResults(null);
+    setError(null);
   };
 
   const photoHits: MediaPhoto[] = photoResults?.results ?? [];
   const placeholder =
-    mode === "research"
-      ? "e.g. How many times did I play badminton this year?"
-      : "e.g. ramen, badminton, Quynn…";
+    mode === "notes" ? "e.g. ramen, badminton, Quynn…" : undefined;
 
   return (
     <div className="search pane">
@@ -79,6 +89,15 @@ export default function Search() {
         <button
           type="button"
           role="tab"
+          aria-selected={mode === "chat"}
+          className={mode === "chat" ? "active" : ""}
+          onClick={() => switchMode("chat")}
+        >
+          Chat
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={mode === "research"}
           className={mode === "research" ? "active" : ""}
           onClick={() => switchMode("research")}
@@ -86,36 +105,33 @@ export default function Search() {
           Research
         </button>
       </div>
-      {mode === "research" && (
-        <p className="muted">
-          Ask a question — answers count only recorded entries, list
-          cancelled plans separately, and link every supporting note.
-        </p>
-      )}
-      <form onSubmit={run}>
-        <input
-          autoFocus
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder={placeholder}
-        />
-        <button
-          className="primary"
-          type="submit"
-          disabled={busy || !query.trim()}
-        >
-          {busy
-            ? mode === "research"
-              ? "Researching…"
-              : "Searching…"
-            : mode === "research"
-              ? "Ask"
-              : "Search"}
-        </button>
-      </form>
 
       {mode === "notes" && (
         <>
+          {aiStatus && (
+            <p className="muted search-engine">
+              {aiStatus.embeddings.enabled
+                ? `Hybrid search — semantic (${aiStatus.embeddings.model}) + keyword, answers rank the best of both.`
+                : "Keyword search. Semantic search lights up once embeddings are configured on the backend (CHRONICLE_EMBEDDINGS_*)."}
+            </p>
+          )}
+          <form onSubmit={run}>
+            <input
+              autoFocus
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={placeholder}
+            />
+            <button
+              className="primary"
+              type="submit"
+              disabled={busy || !query.trim()}
+            >
+              {busy ? "Searching…" : "Search"}
+            </button>
+          </form>
+          {error && <p className="chat-error">{error}</p>}
+
           {photoHits.length > 0 && (
             <section className="search-photos">
               <h3>Photographs</h3>
@@ -171,46 +187,8 @@ export default function Search() {
         </>
       )}
 
-      {research && (
-        <section className="research-result">
-          <p className="research-summary">{research.summary}</p>
-          <p className="muted research-disclaimer">{research.disclaimer}</p>
-          {research.entities.length > 0 && (
-            <p className="muted research-entities">
-              Entities: {research.entities.join(", ")}
-            </p>
-          )}
-          {research.entries.length === 0 ? (
-            <p className="muted">No supporting entries found.</p>
-          ) : (
-            <ul className="research-entries">
-              {research.entries.map((entry) => (
-                <li key={entry.path} className={entry.cancelled ? "cancelled" : ""}>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      navigate(`/note?path=${encodeURIComponent(entry.path)}`)
-                    }
-                  >
-                    <span className="research-entry-head">
-                      {entry.day && (
-                        <span className="research-day">{entry.day}</span>
-                      )}
-                      <strong>{entry.title}</strong>
-                      {entry.cancelled && (
-                        <span className="badge-cancelled">
-                          cancelled — not counted
-                        </span>
-                      )}
-                    </span>
-                    <span className="snippet">{entry.excerpt}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
+      {mode === "chat" && <ChatPanel status={aiStatus} />}
+      {mode === "research" && <ResearchPanel status={aiStatus} />}
     </div>
   );
 }

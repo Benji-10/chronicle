@@ -29,7 +29,11 @@ export interface SearchHit {
   path: string;
   title: string;
   snippet: string;
-  /** BM25 relevance score (0 for the substring baseline). */
+  /**
+   * Relevance: 0 on the substring baseline; once semantic search is
+   * configured it is the reciprocal-rank-fusion score of the vector and
+   * BM25 keyword sides.
+   */
   score: number;
 }
 
@@ -54,6 +58,66 @@ export interface ResearchResult {
   dateFilter: { from: string; to: string; label: string } | null;
   entities: string[];
   entries: ResearchEntry[];
+}
+
+/** A note the chat answer cited, linkable back into the archive. */
+export interface ChatCitation {
+  n: number;
+  path: string;
+  title: string;
+  snippet: string;
+}
+
+/** POST /api/ai/chat response. */
+export interface ChatResponse {
+  reply: string;
+  citations: ChatCitation[];
+  model: string | null;
+}
+
+/** One numbered source behind a research report — a note or a web page. */
+export interface ResearchSource {
+  n: number;
+  kind: "note" | "web";
+  title: string;
+  /** Chronicle note path (notes only). */
+  path?: string;
+  /** External URL (web only). */
+  url?: string;
+  snippet: string;
+}
+
+/** Research phase shown while a job runs. */
+export interface ResearchProgress {
+  phase: "planning" | "notes" | "web" | "synthesis" | "complete" | string;
+  detail: string;
+  notes: { done: number; total: number };
+  web: { done: number; total: number };
+}
+
+/** A durable research job (POST /api/research, stepped to completion). */
+export interface ResearchJob {
+  id: string;
+  query: string;
+  include_web: boolean;
+  status: "queued" | "running" | "done" | "failed" | "cancelled";
+  progress: ResearchProgress;
+  plan: { note_queries: string[]; web_queries: string[] } | null;
+  sources: ResearchSource[];
+  report: string | null;
+  error: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+/** GET /api/ai/status — which AI capabilities this backend has configured. */
+export interface AiStatus {
+  enabled: boolean;
+  model: string | null;
+  chat: boolean;
+  research: boolean;
+  embeddings: { enabled: boolean; model: string | null; dim: number };
+  web_search: { enabled: boolean; provider: string };
 }
 
 export interface TreeNode {
