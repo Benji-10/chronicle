@@ -60,6 +60,22 @@ create table if not exists note_chunks (
 create index if not exists note_chunks_hnsw_idx
   on note_chunks using hnsw (embedding vector_cosine_ops);
 
+-- Notes whose chunks are not known to be current ("needs work" set).
+-- Every note mutation marks its path before responding; the immediate
+-- background pass clears the mark on success; anything it cannot reach —
+-- a provider outage, a redeploy, a note written before embeddings existed —
+-- stays marked, and the nightly scheduled tick
+-- (netlify/functions/index-tick.mjs) drains the set. Disposable
+-- bookkeeping: drop it and the marks rebuild from the next writes (and a
+-- POST /api/ai/reindex pass never hurts).
+create table if not exists index_pending (
+  user_id text not null,
+  path    text not null,
+  reason  text not null default 'changed',  -- changed | renamed | deleted
+  since   timestamptz not null default now(),
+  primary key (user_id, path)
+);
+
 -- ---------------------------------------------------------------------------
 -- Research mode (optional): durable jobs stepped past the serverless
 -- function time limit. Each HTTP step advances a job by one unit of work

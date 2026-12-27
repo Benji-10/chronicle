@@ -132,6 +132,7 @@ export function readAuthConfig(env) {
     sessionDays,
     cookieSecure,
     corsOrigins,
+    cronSecret: trimmed(env, "CHRONICLE_CRON_SECRET") || null,
     authEnabled: Boolean(passwordHash || password),
   };
 }
@@ -652,6 +653,57 @@ export function makeSqlRepo(db, userId = USER_ID) {
         [userId, oldPath, newPath],
       );
     },
+    // --- overnight indexing (index_pending) ------------------------------
+    // The durable "needs work" set: every note mutation marks its path
+    // before the save response returns; the background pass and the nightly
+    // tick clear it once the note's chunks match its content again.
+    async markPending(path, reason = "changed") {
+      await ready();
+      await db.query(
+        "insert into index_pending (user_id, path, reason, since)" +
+          " values ($1, $2, $3, now())" +
+          " on conflict (user_id, path) do update set reason = excluded.reason",
+        [userId, path, reason],
+      );
+    },
+    async listPending(limit) {
+      await ready();
+      const { rows } = await db.query(
+        "select path, reason from index_pending where user_id = $1" +
+          " order by since, path limit $2",
+        [userId, limit],
+      );
+      return rows;
+    },
+    async countPending() {
+      await ready();
+      const { rows } = await db.query(
+        "select count(*)::int as count from index_pending where user_id = $1",
+        [userId],
+      );
+      return rows[0].count;
+    },
+    async clearPending(path) {
+      await ready();
+      await db.query(
+        "delete from index_pending where user_id = $1 and path = $2",
+        [userId, path],
+      );
+    },
+    /** Reconcile: any note with no chunk rows at all joins the set. */
+    async markUnindexedNotesPending() {
+      await vectorReady();
+      await db.query(
+        "insert into index_pending (user_id, path, reason, since)" +
+          " select $1, n.path, 'changed', now() from notes n" +
+          " where n.user_id = $1 and not exists (" +
+          "  select 1 from note_chunks c" +
+          "  where c.user_id = n.user_id and c.path = n.path" +
+          " )" +
+          " on conflict (user_id, path) do nothing",
+        [userId],
+      );
+    },
     async countChunks() {
       await vectorReady();
       const { rows } = await db.query(
@@ -798,6 +850,16 @@ async function ensureSchema(db, userId) {
       ip text not null,
       at timestamptz not null default now(),
       primary key (ip, at)
+    )`,
+    // The overnight-index "needs work" set (docs/STOPGAP.md, "Overnight
+    // indexing"). Base schema, not the pgvector side: the mark must stay
+    // writable even while the semantic layer is down or unconfigured.
+    `create table if not exists index_pending (
+      user_id text not null,
+      path    text not null,
+      reason  text not null default 'changed',
+      since   timestamptz not null default now(),
+      primary key (user_id, path)
     )`,
   ];
   const today = new Date().toISOString().slice(0, 10);
@@ -1853,11 +1915,90 @@ export async function reindexNotes(repo, embeddings, batchSize = 5, fetchImpl) {
 }
 
 /**
- * Fire-and-forget indexing hook for api.mjs: mutations enqueue index work
- * on a serial queue (so rapid saves cannot race each other), and the
- * platform keeps the function alive via `waitUntil` while it runs. A
- * failure is logged and swallowed — saving a note must never fail because
- * the embedding provider is down.
+ * One pass over the pending set (docs/STOPGAP.md, "Overnight indexing"):
+ * every marked note is re-indexed — unchanged chunks keep their vectors by
+ * hash, so this is cheap for notes that turn out to be fine — leftover
+ * chunks of deleted notes are cleaned up, and a reconcile first pulls in
+ * any note with no chunks at all (e.g. written before embeddings were
+ * configured). Bounded by `batch` per round and by `maxNotes` overall for
+ * HTTP callers (the same one-batch-per-call shape /ai/reindex uses), and
+ * optionally by a wall-clock budget for the scheduled tick, which gets
+ * 30 s; the return reports what remains, so a caller repeats until
+ * `remaining` is 0.
+ */
+export async function indexPendingNotes(
+  repo,
+  embeddings,
+  { fetchImpl, batch = 5, timeBudgetMs = 0, maxNotes = 0 } = {},
+) {
+  if (!embeddingsAvailable(embeddings)) {
+    throw new HttpError(
+      503,
+      "the semantic index is not configured: set CHRONICLE_EMBEDDINGS_API_KEY " +
+        "(or a matching CHRONICLE_EMBEDDINGS_MODEL), then redeploy — " +
+        "keyword search keeps working meanwhile",
+    );
+  }
+  await repo.markUnindexedNotesPending();
+  const started = Date.now();
+  let processed = 0;
+  let indexed = 0;
+  let cleaned = 0;
+  let failed = 0;
+  for (;;) {
+    const rows = await repo.listPending(batch);
+    if (!rows.length) break;
+    let cleared = 0;
+    for (const row of rows) {
+      processed += 1;
+      try {
+        const note = await repo.getNote(row.path);
+        if (note) {
+          await indexNoteChunks(
+            repo,
+            embeddings,
+            row.path,
+            note.content,
+            fetchImpl,
+          );
+          indexed += 1;
+        } else {
+          // Deleted or renamed away: the mark may be all that outlived the
+          // background cleanup pass.
+          await repo.deleteChunks(row.path);
+          cleaned += 1;
+        }
+        await repo.clearPending(row.path);
+        cleared += 1;
+      } catch (err) {
+        failed += 1;
+        console.warn(
+          `chronicle: index-pending failed for ${row.path}:`,
+          err?.detail ?? err?.message ?? err,
+        );
+      }
+    }
+    // A whole round without a single clear (a permanently failing note at
+    // the head, say): stop instead of spinning — the next pass retries it.
+    if (cleared === 0) break;
+    // One bounded batch per HTTP call, like /ai/reindex.
+    if (maxNotes > 0 && processed >= maxNotes) break;
+    if (rows.length < batch) break;
+    if (timeBudgetMs > 0 && Date.now() - started > timeBudgetMs) break;
+  }
+  const remaining = await repo.countPending();
+  return { processed, indexed, cleaned, failed, remaining };
+}
+
+/**
+ * Indexing hook for api.mjs: mutations mark their path in index_pending
+ * (awaited, so the durable "needs work" note exists before the save
+ * response returns), then enqueue the index work on a serial queue so
+ * rapid saves cannot race each other; the platform keeps the function
+ * alive via `waitUntil` while it runs. A failure is logged and swallowed
+ * — saving a note must never fail because the embedding provider is down
+ * — and the mark simply stays for the nightly tick to retry
+ * (docs/STOPGAP.md, "Overnight indexing").
  */
 export function makeNoteIndexer({ repo, embeddings, waitUntil }) {
   let chain = Promise.resolve();
@@ -1872,7 +2013,8 @@ export function makeNoteIndexer({ repo, embeddings, waitUntil }) {
     if (typeof waitUntil === "function") waitUntil(run);
   };
   return {
-    noteChanged(path) {
+    async noteChanged(path) {
+      await repo.markPending(path, "changed");
       enqueue(async () => {
         const row = await repo.getNote(path);
         if (row) {
@@ -1880,12 +2022,22 @@ export function makeNoteIndexer({ repo, embeddings, waitUntil }) {
         } else {
           await repo.deleteChunks(path);
         }
+        await repo.clearPending(path);
       });
     },
-    noteDeleted(path) {
-      enqueue(() => repo.deleteChunks(path));
+    async noteDeleted(path) {
+      await repo.markPending(path, "deleted");
+      enqueue(async () => {
+        await repo.deleteChunks(path);
+        await repo.clearPending(path);
+      });
     },
-    noteRenamed(oldPath, newPath) {
+    async noteRenamed(oldPath, newPath) {
+      // Chunk rows move with the note (vectors stay valid); the mark stays
+      // for the next pass, which re-verifies the new path's chunks against
+      // its content and clears it — cheap, and it self-heals a note that
+      // was already stale before the rename.
+      await repo.markPending(newPath, "renamed");
       enqueue(() => repo.renameChunks(oldPath, newPath));
     },
     flush() {
@@ -2663,7 +2815,7 @@ export async function advanceResearchJob({
         for (const item of context) {
           const key = `${item.path}#${item.chunk_index ?? 0}`;
           if (seen.has(key)) continue;
-          seen.add(key);
+          seen.set(key);
           if (sources.filter((s) => s.kind === "note").length >= RESEARCH_SOURCES_PER_KIND) break;
           sources.push({
             kind: "note",
@@ -2892,16 +3044,28 @@ export async function handleApi(req, deps = {}) {
           }),
         );
       }
-      const token = getCookie(req, SESSION_COOKIE);
-      if (
-        !config.sessionSecret ||
-        !verifyToken(token, config.sessionSecret, now())
-      ) {
-        return applyCors(
-          req,
-          config,
-          jsonResponse(401, { detail: "authentication required" }),
-        );
+      // The nightly index tick has no session: with CHRONICLE_CRON_SECRET
+      // set, that secret in a header authorises exactly one call —
+      // POST /ai/index-pending, the same sweep the scheduled function
+      // runs in-process. Everything else still needs the session.
+      const cronHeader = req.headers.get("x-chronicle-cron") ?? "";
+      const cronOk =
+        Boolean(config.cronSecret) &&
+        path === "/ai/index-pending" &&
+        req.method === "POST" &&
+        timingSafeEqualStrings(cronHeader, config.cronSecret);
+      if (!cronOk) {
+        const token = getCookie(req, SESSION_COOKIE);
+        if (
+          !config.sessionSecret ||
+          !verifyToken(token, config.sessionSecret, now())
+        ) {
+          return applyCors(
+            req,
+            config,
+            jsonResponse(401, { detail: "authentication required" }),
+          );
+        }
       }
     }
 
@@ -3095,7 +3259,7 @@ export async function handleApi(req, deps = {}) {
             ? body.meta
             : null,
         );
-        deps.indexer?.noteChanged(created.path);
+        await deps.indexer?.noteChanged(created.path);
         return applyCors(req, config, jsonResponse(200, created));
       }
 
@@ -3111,9 +3275,9 @@ export async function handleApi(req, deps = {}) {
         const result = await renameNote(repo, body.old_path, body.new_path);
         if (deps.indexer) {
           const oldRel = safeRelPath(body.old_path);
-          deps.indexer.noteRenamed(oldRel, result.path);
+          await deps.indexer.noteRenamed(oldRel, result.path);
           for (const touched of result._touched ?? []) {
-            deps.indexer.noteChanged(touched);
+            await deps.indexer.noteChanged(touched);
           }
         }
         const { _touched, ...payload } = result;
@@ -3141,7 +3305,7 @@ export async function handleApi(req, deps = {}) {
           body.content,
           body.expected_updated === undefined ? null : body.expected_updated,
         );
-        deps.indexer?.noteChanged(result.path);
+        await deps.indexer?.noteChanged(result.path);
         return applyCors(req, config, jsonResponse(200, result));
       }
 
@@ -3150,7 +3314,7 @@ export async function handleApi(req, deps = {}) {
         const path = q("path");
         if (path === null) throw new HttpError(400, "path is required");
         const result = await removeNote(repo, path);
-        deps.indexer?.noteDeleted(result.path);
+        await deps.indexer?.noteDeleted(result.path);
         return applyCors(req, config, jsonResponse(200, result));
       }
 
@@ -3170,7 +3334,7 @@ export async function handleApi(req, deps = {}) {
         const repo = needRepo(deps.repo);
         const body = await readJson(req);
         const result = await quickCapture(repo, now(), body);
-        deps.indexer?.noteChanged(result.path);
+        await deps.indexer?.noteChanged(result.path);
         return applyCors(req, config, jsonResponse(200, result));
       }
 
@@ -3487,6 +3651,20 @@ export async function handleApi(req, deps = {}) {
         return applyCors(req, config, jsonResponse(200, result));
       }
 
+      case "POST /ai/index-pending": {
+        const embeddings =
+          deps.embeddings ?? readEmbeddingsConfig(process.env);
+        // One bounded batch per call, like /ai/reindex — callers repeat
+        // until remaining is 0 (the scheduled tick runs unbounded within
+        // its own time budget instead).
+        const result = await indexPendingNotes(needRepo(deps.repo), embeddings, {
+          fetchImpl: deps.fetchImpl,
+          batch: 5,
+          maxNotes: 5,
+        });
+        return applyCors(req, config, jsonResponse(200, result));
+      }
+
       default: {
         // Same path with another method → 405, like FastAPI.
         const knownPaths = new Set([
@@ -3510,6 +3688,7 @@ export async function handleApi(req, deps = {}) {
           "/ai/retouch",
           "/ai/chat",
           "/ai/reindex",
+          "/ai/index-pending",
           "/research",
           "/research/jobs",
         ]);
@@ -3554,4 +3733,28 @@ export async function handleApi(req, deps = {}) {
       jsonResponse(500, { detail: `internal error: ${err.message}` }),
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// Platform bindings shared by the Netlify function entry points (api.mjs
+// and the scheduled index tick). _lib.mjs itself stays import-free.
+
+/**
+ * Lazily construct the Neon HTTP client (imported only when first used).
+ */
+export function makeNeonDb(connString) {
+  let client = null;
+  return {
+    async query(text, params = []) {
+      if (client === null) {
+        const { neon } = await import("@neondatabase/serverless");
+        client = neon(connString);
+      }
+      // One statement per call: sql.query takes $1 placeholders and returns
+      // row arrays — the sql function itself is tagged-template-only in
+      // @neondatabase/serverless 1.2, so client(text, params) is rejected.
+      const rows = await client.query(text, params);
+      return { rows };
+    },
+  };
 }

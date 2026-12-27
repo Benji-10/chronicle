@@ -49,6 +49,20 @@ create table if not exists note_chunks (
 create index if not exists note_chunks_hnsw_idx
   on note_chunks using hnsw (embedding vector_cosine_ops);
 
+-- Overnight indexing: the durable "needs work" set. Every note mutation
+-- marks its path before responding; the immediate background pass clears
+-- the mark on success; anything it cannot reach stays marked and the
+-- nightly scheduled tick (netlify/functions/index-tick.mjs) drains the
+-- set. The function creates this table idempotently — this entry just
+-- documents the layout for manual setups.
+create table if not exists index_pending (
+  user_id text not null,
+  path    text not null,
+  reason  text not null default 'changed',  -- changed | renamed | deleted
+  since   timestamptz not null default now(),
+  primary key (user_id, path)
+);
+
 -- Research mode (optional): durable jobs — each HTTP step advances a job by
 -- one unit of work (plan / search notes / search web / synthesize), so a
 -- research question survives the serverless function time limit, closed

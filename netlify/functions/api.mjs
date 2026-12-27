@@ -44,12 +44,20 @@
  *                                  tiers; wikipedia needs none)
  *   CHRONICLE_WEB_SEARCH_COUNT     default 5 (max 8)
  *
+ * Overnight indexing (docs/STOPGAP.md, "Overnight indexing") — the
+ * scheduled function netlify/functions/index-tick.mjs drains the
+ * index_pending set nightly; this env var additionally lets a header-
+ * authorised caller run a sweep over HTTP without a session:
+ *   CHRONICLE_CRON_SECRET          optional; `x-chronicle-cron: <secret>`
+ *                                  authorises POST /api/ai/index-pending
+ *
  * All logic lives in _lib.mjs; this file only binds the platform pieces.
  */
 
 import {
   envValue,
   handleApi,
+  makeNeonDb,
   makeNoteIndexer,
   makeSqlRepo,
   readAiConfig,
@@ -57,24 +65,6 @@ import {
   readEmbeddingsConfig,
   readWebSearchConfig,
 } from "./_lib.mjs";
-
-/** Lazily construct the Neon HTTP client (imported only when first used). */
-function makeNeonDb(connString) {
-  let client = null;
-  return {
-    async query(text, params = []) {
-      if (client === null) {
-        const { neon } = await import("@neondatabase/serverless");
-        client = neon(connString);
-      }
-      // One statement per call: sql.query takes $1 placeholders and returns
-      // row arrays — the sql function itself is tagged-template-only in
-      // @neondatabase/serverless 1.2, so client(text, params) is rejected.
-      const rows = await client.query(text, params);
-      return { rows };
-    },
-  };
-}
 
 export default async (req, context) => {
   const connString =
@@ -84,9 +74,10 @@ export default async (req, context) => {
     ? makeSqlRepo(makeNeonDb(connString.trim()))
     : null;
   const embeddings = readEmbeddingsConfig(process.env);
-  // Note mutations queue semantic-index work after the response is sent
-  // (waitUntil keeps the function alive for it); a provider outage is
-  // logged and skipped, never a failed save.
+  // Note mutations mark index_pending and queue semantic-index work after
+  // the response is sent (waitUntil keeps the function alive for it); a
+  // provider outage is logged and skipped, never a failed save — the mark
+  // stays and the nightly tick retries (index-tick.mjs).
   const indexer = repo
     ? makeNoteIndexer({
         repo,
