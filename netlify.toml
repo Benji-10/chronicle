@@ -25,6 +25,21 @@
 #   CHRONICLE_PASSWORD_HASH    = same format as the Python backend
 #   CHRONICLE_SESSION_SECRET   = openssl rand -hex 32
 #   CHRONICLE_SESSION_DAYS     = optional, default 30
+# Optional AI layer (docs/STOPGAP.md, "AI capabilities") — all off until set:
+#   CHRONICLE_AI_API_KEY / CHRONICLE_AI_MODEL / CHRONICLE_AI_BASE_URL /
+#   CHRONICLE_AI_TIMEOUT_MS         retouch, chat and research completions
+#   CHRONICLE_EMBEDDINGS_API_KEY / _BASE_URL / _MODEL / _TIMEOUT_MS
+#                                   semantic search (pgvector); falls back to
+#                                   the CHRONICLE_AI_* values, so one Google
+#                                   AI Studio key covers everything
+#   CHRONICLE_WEB_SEARCH_PROVIDER / _KEY / _COUNT
+#                                   research web sources: wikipedia (default,
+#                                   keyless) | brave | tavily | none
+#   CHRONICLE_CRON_SECRET           optional — authorises a header-only
+#                                   POST /api/ai/index-pending for external
+#                                   schedulers; the scheduled tick
+#                                   (netlify/functions/index-tick.mjs, free
+#                                   tier) runs in-process and never needs it
 # See docs/STOPGAP.md for the full setup guide.
 
 # API routes go to the stopgap function. This rule MUST stay above the SPA

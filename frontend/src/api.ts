@@ -1,7 +1,9 @@
 import type {
+  AiStatus,
   ArchiveStats,
   Backlink,
   BrokenLink,
+  ChatResponse,
   GraphData,
   MediaPhoto,
   MediaPhotoDetail,
@@ -10,7 +12,7 @@ import type {
   NoteInfo,
   PhotoSearchResult,
   RelatedResult,
-  ResearchResult,
+  ResearchJob,
   SearchHit,
   TakeoutImportResult,
   TreeNode,
@@ -159,6 +161,70 @@ function jsonInit(method: string, body: unknown): RequestInit {
 }
 
 /**
+ * fetch for LLM-backed endpoints: they can legitimately take many seconds,
+ * so the abort signal only catches stuck requests (the function itself
+ * answers with a clean JSON error inside its own ~9 s budget), and proxy
+ * error pages (502/504) from the platform's function limit get honest
+ * wording instead of the generic network message.
+ */
+async function slowFetch(path: string, init: RequestInit): Promise<Response> {
+  let response: Response;
+  try {
+    response = await fetch(`${apiBase()}${path}`, {
+      ...init,
+      credentials: "include",
+      signal: AbortSignal.timeout(45000),
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "TimeoutError") {
+      throw new ApiError(
+        "The request is taking unusually long — try again, or rephrase.",
+        "network",
+      );
+    }
+    throw new ApiError(UNREACHABLE, "network");
+  }
+  if (response.status === 502 || response.status === 504) {
+    const parsed = (await response.json().catch(() => null)) as {
+      detail?: unknown;
+    } | null;
+    const detail =
+      parsed && typeof parsed.detail === "string"
+        ? parsed.detail
+        : "The AI request took too long and was cut off — try again.";
+    throw new ApiError(detail, "http", response.status);
+  }
+  if (response.status === 401) {
+    throw new ApiError("Not signed in.", "auth", 401);
+  }
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    throw new ApiError(UNREACHABLE, "protocol");
+  }
+  return response;
+}
+
+/** Read a slowFetch response as JSON, mapping non-2xx to ApiError. */
+async function parseJsonBody<T>(
+  response: Response,
+  validate: (body: unknown) => boolean,
+): Promise<T> {
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as {
+      detail?: unknown;
+    } | null;
+    const detail =
+      body && typeof body.detail === "string" ? body.detail : `HTTP ${response.status}`;
+    throw new ApiError(detail, "http", response.status);
+  }
+  const parsed = (await response.json().catch(() => null)) as unknown;
+  if (!validate(parsed)) {
+    throw new ApiError(UNREACHABLE, "protocol");
+  }
+  return parsed as T;
+}
+
+/**
  * Probe a candidate API origin with /api/health — used by the connection
  * screen's Test button *before* the origin is saved. On success returns the
  * health payload; on failure throws an ApiError with a message that helps
@@ -269,9 +335,8 @@ export const api = {
   graph: () => request<GraphData>("/api/graph"),
   search: (query: string) =>
     request<SearchHit[]>(`/api/search?q=${encodeURIComponent(query)}`),
-  /** Whether the AI retouch is configured server-side (hides the button). */
-  aiStatus: () =>
-    request<{ enabled: boolean; model: string | null }>("/api/ai/status"),
+  /** Which AI capabilities the backend has configured (gates the UI). */
+  aiStatus: () => request<AiStatus>("/api/ai/status"),
   /**
    * AI retouch (POST /api/ai/retouch): the server rewrites the entry body
    * through an OpenAI-compatible provider. Kept out of request() because
@@ -336,11 +401,56 @@ export const api = {
       model: typeof parsed.model === "string" ? parsed.model : null,
     };
   },
-  /** Research mode (spec §6.4): evidence-first answers with citations. */
-  research: (query: string) =>
-    request<ResearchResult>(
-      `/api/research?q=${encodeURIComponent(query)}`,
+  /**
+   * AI chat (POST /api/ai/chat): retrieval-grounded answers over the
+   * archive, with citations linking back to their notes. Kept out of
+   * request() because LLM calls are slow — the long timeout and the
+   * platform's function timeout need their own error wording.
+   */
+  chat: async (
+    message: string,
+    history: { role: "user" | "assistant"; content: string }[] = [],
+  ): Promise<ChatResponse> => {
+    const response = await slowFetch("/api/ai/chat", jsonInit("POST", {
+      message,
+      history,
+    }));
+    return parseJsonBody<ChatResponse>(
+      response,
+      (body) => typeof (body as ChatResponse).reply === "string",
+    );
+  },
+  /** Research mode (spec §6.4): durable jobs — create, step, cancel, list. */
+  researchCreate: async (query: string, includeWeb: boolean): Promise<ResearchJob> => {
+    const response = await slowFetch("/api/research", jsonInit("POST", {
+      query,
+      include_web: includeWeb,
+    }));
+    return parseJsonBody<ResearchJob>(
+      response,
+      (body) => typeof (body as ResearchJob).id === "string",
+    );
+  },
+  /** Advance a research job by one unit of work (the runner loop). */
+  researchStep: async (id: string): Promise<ResearchJob> => {
+    const response = await slowFetch(
+      `/api/research/jobs/${encodeURIComponent(id)}/step`,
+      jsonInit("POST", {}),
+    );
+    return parseJsonBody<ResearchJob>(
+      response,
+      (body) => typeof (body as ResearchJob).id === "string",
+    );
+  },
+  /** Cancel a running job (or dismiss a finished one). */
+  researchCancel: (id: string) =>
+    request<{ cancelled: boolean }>(
+      `/api/research/jobs/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
     ),
+  /** Recent research jobs (the panel reopens or resumes one). */
+  researchJobs: () =>
+    request<{ jobs: ResearchJob[] }>("/api/research/jobs"),
   /**
    * Upload a binary attachment (multipart). Kept out of request() because
    * request() is JSON-only. Returns the stored path and its kind, which the
