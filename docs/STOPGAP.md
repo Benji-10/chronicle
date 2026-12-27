@@ -146,10 +146,37 @@ a provider outage is logged and skipped, never a failed save.
 `note_chunks` is a derived, disposable index: chunks are recomputed from
 `notes.content`, unchanged chunks (by hash) are never re-embedded, and
 `POST /api/ai/reindex` rebuilds everything in batches sized for the
-function time limit (call it repeatedly until `remaining` is 0 — the
-Search page has a button for exactly that). Changing the embedding model
-means dropping `note_chunks` and reindexing; the notes themselves are
-never touched. Markdown stays the single source of truth.
+function time limit — call it repeatedly until `remaining` is 0 (curl
+does fine; the nightly tick below covers it when you'd rather not).
+Changing the embedding model means dropping `note_chunks` and
+reindexing; the notes themselves are never touched. Markdown stays the
+single source of truth.
+
+### Overnight indexing
+
+Which notes need (re)indexing is tracked durably, not in memory: every
+note mutation writes a mark into `index_pending` **before** the save
+response returns, the immediate background pass clears the mark on
+success, and anything it cannot reach — an embedding-provider outage, a
+redeploy, notes written before embeddings were configured (a reconcile
+inside the sweep pulls in any note without chunk rows) — stays marked.
+A scheduled function, `netlify/functions/index-tick.mjs`, then drains
+the set overnight: hour by hour 01:17–06:17 UTC it re-indexes whatever
+is pending, cleans up deleted notes' leftover chunks, and stops at a
+wall-clock budget so each invocation stays inside the 30-second
+scheduled-function limit. A manual `POST /api/ai/index-pending` does
+one bounded batch per call — the same resumable shape as
+`/api/ai/reindex` — so a big backlog can also be drained by hand:
+
+```bash
+# repeat until "remaining": 0
+curl -X POST https://<site>.netlify.app/api/ai/index-pending \
+  -H "x-chronicle-cron: $CHRONICLE_CRON_SECRET"
+```
+
+| Variable | Value |
+| ----- | ----- |
+| `CHRONICLE_CRON_SECRET` | optional — lets a header-authorised `POST /api/ai/index-pending` run without a session. The scheduled tick runs in-process and never needs it; an external scheduler (GitHub Actions cron, cron-job.org, a Raspberry Pi) does. |
 
 ### AI chat
 
@@ -180,10 +207,12 @@ record from what the web says.
 
 ### Free-tier honesty
 
-- Netlify's free plan has no background functions: research steps are
-  client-driven, and embedding work rides `waitUntil` — a ~10 s budget per
-  invocation either way. Long reports are bounded by the provider timeout;
-  raise `CHRONICLE_AI_TIMEOUT_MS` only if Netlify support bumps the
+- Netlify's free plan has no *background* functions, but scheduled
+  functions (30 s each) are on it: that is what powers the overnight
+  index tick. Research steps stay client-driven and embedding work rides
+  `waitUntil` — a ~10 s budget per invocation either way. Long reports
+  are bounded by the provider timeout; raise
+  `CHRONICLE_AI_TIMEOUT_MS` only if Netlify support bumps the
   function limit.
 - Wikipedia is the keyless default for web research — an encyclopaedia,
   not the open web. Brave (2,000 req/month) and Tavily (1,000
