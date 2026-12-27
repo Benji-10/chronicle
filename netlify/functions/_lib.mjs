@@ -2815,7 +2815,7 @@ export async function advanceResearchJob({
         for (const item of context) {
           const key = `${item.path}#${item.chunk_index ?? 0}`;
           if (seen.has(key)) continue;
-          seen.set(key);
+          seen.add(key);
           if (sources.filter((s) => s.kind === "note").length >= RESEARCH_SOURCES_PER_KIND) break;
           sources.push({
             kind: "note",
