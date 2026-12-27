@@ -1630,14 +1630,15 @@ export function tokenizeForSearch(text) {
   return tokens;
 }
 
-/** In-memory BM25 over the whole archive (personal scale: hundreds of notes). */
-export function bm25Scores(notes, query, k1 = 1.5, b = 0.75) {
+/**
+ * BM25 core shared by note-level (hybrid search) and chunk-level
+ * (retrieval fallback) ranking. Every doc carries a `tokens` array; equal
+ * scores keep the given order, so path- or chunk-ordered inputs give
+ * deterministic output. Returns [{doc, score}], best first.
+ */
+function bm25Rank(docs, query, k1, b) {
   const terms = [...new Set(tokenizeForSearch(query))];
-  if (!terms.length || !notes.length) return [];
-  const docs = notes.map((note) => ({
-    path: note.path,
-    tokens: tokenizeForSearch(note.content),
-  }));
+  if (!terms.length || !docs.length) return [];
   const N = docs.length;
   const avgdl = docs.reduce((sum, doc) => sum + doc.tokens.length, 0) / N;
   const df = new Map();
@@ -1663,10 +1664,55 @@ export function bm25Scores(notes, query, k1 = 1.5, b = 0.75) {
       score +=
         (idf * freq * (k1 + 1)) / (freq + k1 * (1 - b + (b * dl) / avgdl));
     }
-    results.push({ path: doc.path, score });
+    results.push({ doc, score });
   }
-  results.sort((a, c) => c.score - a.score || (a.path < c.path ? -1 : 1));
+  results.sort((a, c) => c.score - a.score);
   return results;
+}
+
+/** In-memory BM25 over the whole archive (personal scale: hundreds of notes). */
+export function bm25Scores(notes, query, k1 = 1.5, b = 0.75) {
+  return bm25Rank(
+    notes.map((note) => ({
+      path: note.path,
+      tokens: tokenizeForSearch(note.content),
+    })),
+    query,
+    k1,
+    b,
+  ).map(({ doc, score }) => ({ path: doc.path, score }));
+}
+
+/**
+ * Chunk-level BM25 — the retrieval fallback when no embeddings provider is
+ * configured. Notes are split with the same chunker the semantic index
+ * uses, and the chunks (each prefixed with its note title and heading
+ * trail so it can stand alone) compete for the query. A fact buried
+ * 5,000 characters into a long note is its own retrievable unit instead
+ * of hiding behind the note's opening. Returns ranked
+ * [{path, title, chunkIndex, text, score}].
+ */
+export function bm25ChunkScores(notes, query, k1 = 1.5, b = 0.75) {
+  const docs = [];
+  for (const note of notes) {
+    const title = noteInfo(note.path, note.content).title;
+    for (const chunk of chunkNoteBody(note.path, note.content)) {
+      docs.push({
+        path: note.path,
+        title,
+        chunkIndex: chunk.index,
+        text: chunk.content,
+        tokens: tokenizeForSearch(chunk.content),
+      });
+    }
+  }
+  return bm25Rank(docs, query, k1, b).map(({ doc, score }) => ({
+    path: doc.path,
+    title: doc.title,
+    chunkIndex: doc.chunkIndex,
+    text: doc.text,
+    score,
+  }));
 }
 
 function excerptOf(text, length = 200) {
@@ -1676,11 +1722,16 @@ function excerptOf(text, length = 200) {
     : collapsed;
 }
 
+/** Keyword fallback: chunks one note may contribute to one context window. */
+const FALLBACK_CHUNKS_PER_NOTE = 3;
+/** Keyword fallback: ceiling on total retrieved characters (safety net). */
+const FALLBACK_MAX_CONTEXT_CHARS = 12000;
+
 /**
  * Retrieval shared by hybrid search, chat and research: the k most relevant
- * context units, chunks when the semantic index is live, note openings
- * (BM25) when it is not. Every unit carries its source path so answers can
- * link back to the note.
+ * context units — chunks, vector-ranked when the semantic index is live,
+ * BM25-ranked over the same chunks when it is not. Every unit carries its
+ * source path so answers can link back to the note.
  */
 async function retrieveContext(repo, embeddings, query, k, fetchImpl) {
   const notes = await allNotes(repo);
@@ -1724,16 +1775,24 @@ async function retrieveContext(repo, embeddings, query, k, fetchImpl) {
     }
   }
   if (!results.length) {
-    for (const hit of bm25Scores(notes, query).slice(0, k)) {
-      const note = notes.find((n) => n.path === hit.path);
-      if (!note) continue;
-      const [, body] = parseNote(note.content);
+    // No vector index: BM25 over the same chunks the index would use, so
+    // retrieval reaches the relevant part of a long note, not just its
+    // opening. At most FALLBACK_CHUNKS_PER_NOTE chunks per note keeps one
+    // long note from crowding out the rest of the archive.
+    const perNote = new Map();
+    let usedChars = 0;
+    for (const chunk of bm25ChunkScores(notes, query)) {
+      if (results.length >= k) break;
+      if ((perNote.get(chunk.path) ?? 0) >= FALLBACK_CHUNKS_PER_NOTE) continue;
+      if (usedChars + chunk.text.length > FALLBACK_MAX_CONTEXT_CHARS) break;
+      perNote.set(chunk.path, (perNote.get(chunk.path) ?? 0) + 1);
+      usedChars += chunk.text.length;
       results.push({
-        path: note.path,
-        title: infos.get(hit.path).title,
-        chunkIndex: 0,
-        text: excerptOf(body, 1200),
-        score: hit.score,
+        path: chunk.path,
+        title: chunk.title,
+        chunkIndex: chunk.chunkIndex,
+        text: chunk.text,
+        score: chunk.score,
       });
     }
   }
@@ -2813,7 +2872,7 @@ export async function advanceResearchJob({
       for (const query of plan.note_queries ?? []) {
         const context = await retrieveContext(repo, embeddings, query, 4);
         for (const item of context) {
-          const key = `${item.path}#${item.chunk_index ?? 0}`;
+          const key = `${item.path}#${item.chunkIndex ?? 0}`;
           if (seen.has(key)) continue;
           seen.add(key);
           if (sources.filter((s) => s.kind === "note").length >= RESEARCH_SOURCES_PER_KIND) break;
@@ -2821,7 +2880,7 @@ export async function advanceResearchJob({
             kind: "note",
             path: item.path,
             title: item.title,
-            chunk_index: item.chunk_index ?? 0,
+            chunk_index: item.chunkIndex ?? 0,
             text: item.text,
           });
         }
