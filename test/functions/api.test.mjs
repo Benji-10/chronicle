@@ -27,6 +27,7 @@ import {
   readWebSearchConfig,
   webSearchAvailable,
   bm25Scores,
+  bm25ChunkScores,
   dumpNote,
   RETOUCH_MAX_CHARS,
   RETOUCH_MAX_TOKENS,
@@ -1661,6 +1662,45 @@ test("chat keeps conversation context and validates the input", async () => {
   assert.equal(tooLong.status, 413);
 });
 
+test("chat reads deep into a long note, past the old 1,200-character opening", async () => {
+  // Regression: the keyword fallback used to send the AI only the first
+  // 1,200 characters of a hit, so facts further into a long note were
+  // invisible to the model.
+  const filler = Array.from(
+    { length: 14 },
+    (_, i) =>
+      `Kyoto leg section ${i + 1}. Packing lists, transport timings between ` +
+      `stations, and rough budget tables for each walking day.`,
+  ).join("\n\n");
+  const fact = "The hotel confirmation code is ZEPHYR-4711.";
+  const note = `---\ntype: daily\n---\n\n# Kyoto trip\n\n${filler}\n\n${fact}\n`;
+  assert.ok(note.indexOf(fact) > 1500, "fixture must bury the fact deep");
+
+  const repo = makeFakeRepo([["Daily/2027/03/2027-03-02.md", note]]);
+  const session = await signed({ repo });
+  let captured = null;
+  const ai = {
+    model: "mini-test",
+    async complete(system, user) {
+      captured = { system, user };
+      return "The code is ZEPHYR-4711 [1].";
+    },
+  };
+  const res = await json(
+    "POST",
+    "/api/ai/chat",
+    { message: "what is the hotel confirmation code?" },
+    { headers: session.headers, repo, ai },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.json.citations.length, 1);
+  assert.equal(res.json.citations[0].path, "Daily/2027/03/2027-03-02.md");
+  assert.match(res.json.citations[0].snippet, /Kyoto trip/);
+  // The chunk carrying the deep fact — not just the note's opening —
+  // reached the model.
+  assert.match(captured.system, /ZEPHYR-4711/);
+});
+
 // ---------------------------------------------------------------------------
 // Research mode — durable jobs, notes + web, cited reports
 
@@ -1738,6 +1778,61 @@ test("research: full job lifecycle — plan, notes, web, report, done", async ()
   const idle = await json("POST", `/api/research/jobs/${created.json.id}/step`, {}, extra);
   assert.equal(idle.status, 200);
   assert.equal(idle.json.status, "done");
+});
+
+test("research gathers several chunks of the same note as distinct sources", async () => {
+  const repo = makeFakeRepo([
+    [
+      "Projects/Launch.md",
+      "---\ntype: project\n---\n\n# Launch\n\n" +
+        "The staging password is swordfish.\n\n## Backups\n\n" +
+        "The vault recovery code is 7788.\n",
+    ],
+  ]);
+  const session = await signed({ repo });
+  const ai = researchAi(
+    '{"note_queries": ["staging password swordfish", "vault recovery code"], "web_queries": []}',
+    "## Summary\nBoth secrets recovered [1] [2].\n",
+  );
+  const extra = { headers: session.headers, repo, ai, web: { provider: "none" } };
+
+  const created = await json(
+    "POST",
+    "/api/research",
+    { query: "launch secrets" },
+    extra,
+  );
+  assert.equal(created.status, 202);
+  // Notes phase: both plan queries land chunks of the same note; the
+  // dedupe key is path#chunkIndex, so both survive as sources.
+  const notes = await json(
+    "POST",
+    `/api/research/jobs/${created.json.id}/step`,
+    {},
+    extra,
+  );
+  assert.equal(notes.status, 200);
+  assert.equal(notes.json.progress.phase, "synthesis");
+  const noteSources = notes.json.sources.filter((s) => s.kind === "note");
+  assert.equal(noteSources.length, 2);
+  assert.ok(noteSources.every((s) => s.path === "Projects/Launch.md"));
+  assert.deepEqual(
+    noteSources.map((s) => s.chunk_index).sort(),
+    [0, 1],
+  );
+
+  const done = await json(
+    "POST",
+    `/api/research/jobs/${created.json.id}/step`,
+    {},
+    extra,
+  );
+  assert.equal(done.status, 200);
+  assert.equal(done.json.status, "done");
+  const cited = done.json.sources;
+  assert.equal(cited.length, 2);
+  assert.match(cited[0].snippet, /swordfish/);
+  assert.match(cited[1].snippet, /7788/);
 });
 
 test("research: validation, unconfigured 503, cancel, lease guard, 404s", async () => {
@@ -1848,4 +1943,27 @@ test("bm25 ranks keyword matches above non-matches", () => {
   assert.deepEqual(ranked.map((r) => r.path), ["A.md", "B.md"]);
   assert.ok(ranked[0].score > ranked[1].score);
   assert.deepEqual(bm25Scores(notes, "unmatchable"), []);
+});
+
+test("chunk-level BM25 finds the section a fact lives in, not the opening", () => {
+  const long =
+    "---\ntype: daily\n---\n\n# Travel day\n\n" +
+    Array.from(
+      { length: 20 },
+      (_, i) => `Walking section ${i + 1}: streets, temples and lunch stops.`,
+    ).join("\n\n") +
+    "\n\nThe ryokan safe code is 4711.\n";
+  const notes = [
+    { path: "Daily/2027/01/2027-01-20.md", content: long },
+    { path: "People/Jane.md", content: "# Jane\n\nLoves ramen nights." },
+  ];
+  const ranked = bm25ChunkScores(notes, "ryokan safe code");
+  assert.equal(ranked.length, 1);
+  assert.equal(ranked[0].path, "Daily/2027/01/2027-01-20.md");
+  assert.equal(ranked[0].title, "Travel day");
+  assert.ok(Number.isInteger(ranked[0].chunkIndex));
+  assert.ok(ranked[0].chunkIndex >= 1, "the fact sits past the opening chunk");
+  assert.ok(ranked[0].text.startsWith("# Travel day"));
+  assert.match(ranked[0].text, /4711/);
+  assert.ok(ranked[0].score > 0);
 });
