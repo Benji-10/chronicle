@@ -182,7 +182,12 @@ curl -X POST https://<site>.netlify.app/api/ai/index-pending \
 
 `POST /api/ai/chat` retrieves the most relevant note excerpts (hybrid when
 embeddings are on, BM25 otherwise), answers with inline `[n]` citations,
-and the UI links every citation back into the archive. Follow-ups keep
+and the UI links every citation back into the archive. Either way
+retrieval works on **chunks** — notes are split with the same chunker the
+semantic index uses — so a fact deep inside a long note is found on its
+own merits instead of hiding behind the note's opening (keyword mode caps
+a note at three chunks per answer, so one long note can't crowd out the
+rest of the archive). Follow-ups keep
 context: the client sends the recent conversation with each message, so
 the server stays stateless (the history is cached in `localStorage`, and
 nothing about a chat is ever stored in the database).
