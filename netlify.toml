@@ -28,6 +28,13 @@
 # Optional AI layer (docs/STOPGAP.md, "AI capabilities") — all off until set:
 #   CHRONICLE_AI_API_KEY / CHRONICLE_AI_MODEL / CHRONICLE_AI_BASE_URL /
 #   CHRONICLE_AI_TIMEOUT_MS         retouch, chat and research completions
+#   CHRONICLE_AI_FALLBACK_MODELS / CHRONICLE_AI_FALLBACK_API_KEY /
+#   CHRONICLE_AI_FALLBACK_BASE_URL / CHRONICLE_AI_FALLBACK_MODEL /
+#   CHRONICLE_AI_FALLBACK_TIMEOUT_MS
+#                                   optional resilience chain — a busy
+#                                   provider retries, then fallback models
+#                                   and a fallback provider take over,
+#                                   inside the shared timeout budget
 #   CHRONICLE_EMBEDDINGS_API_KEY / _BASE_URL / _MODEL / _TIMEOUT_MS
 #                                   semantic search (pgvector); falls back to
 #                                   the CHRONICLE_AI_* values, so one Google

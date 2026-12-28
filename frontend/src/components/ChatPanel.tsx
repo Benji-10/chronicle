@@ -47,6 +47,7 @@ export default function ChatPanel({ status }: { status: AiStatus | null }) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
   const [lastCitations, setLastCitations] = useState<ChatResponse["citations"]>([]);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -60,36 +61,69 @@ export default function ChatPanel({ status }: { status: AiStatus | null }) {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
   }, [turns, busy]);
 
-  const send = async (event: FormEvent) => {
-    event.preventDefault();
-    const message = input.trim();
-    if (!message || busy) return;
+  /**
+   * Send one question after `base` (the turns before it) — shared by the
+   * form and by the retry button: the backend retries and falls through
+   * its provider chain, so a remaining failure is usually one click away
+   * from a provider that has caught its breath.
+   */
+  const ask = async (message: string, base: Turn[]) => {
     setBusy(true);
     setError(null);
+    setFailed(null);
     setLastCitations([]);
-    setTurns((prior) => [...prior, { role: "user", content: message }]);
-    setInput("");
+    setTurns([...base, { role: "user", content: message }]);
     try {
-      const history = turns.slice(-12).map((turn) => ({
+      const history = base.slice(-12).map((turn) => ({
         role: turn.role,
         content: turn.content,
       }));
       const answer = await api.chat(message, history);
-      setTurns((prior) => [...prior, { role: "assistant", content: answer.reply }]);
+      setTurns([
+        ...base,
+        { role: "user", content: message },
+        { role: "assistant", content: answer.reply },
+      ]);
       setLastCitations(answer.citations);
     } catch (err) {
       const detail =
         err instanceof ApiError ? err.message : "The chat request failed.";
       setError(detail);
+      if (
+        err instanceof ApiError &&
+        [502, 503, 504].includes(err.status ?? 0)
+      ) {
+        setFailed(message);
+      }
     } finally {
       setBusy(false);
     }
+  };
+
+  const send = (event: FormEvent) => {
+    event.preventDefault();
+    const message = input.trim();
+    if (!message || busy) return;
+    setInput("");
+    void ask(message, turns);
+  };
+
+  /** Resend the question that last failed, replacing its dead turn. */
+  const retry = () => {
+    if (!failed || busy) return;
+    const last = turns[turns.length - 1];
+    const base =
+      last && last.role === "user" && last.content === failed
+        ? turns.slice(0, -1)
+        : turns;
+    void ask(failed, base);
   };
 
   const clear = () => {
     setTurns([]);
     setLastCitations([]);
     setError(null);
+    setFailed(null);
   };
 
   if (status && !status.chat) {
@@ -128,7 +162,19 @@ export default function ChatPanel({ status }: { status: AiStatus | null }) {
         )}
       </div>
 
-      {error && <p className="chat-error">{error}</p>}
+      {error && (
+        <p className="chat-error">
+          {error}
+          {failed && !busy && (
+            <>
+              {" "}
+              <button type="button" className="linklike" onClick={retry}>
+                Try again
+              </button>
+            </>
+          )}
+        </p>
+      )}
 
       {lastCitations.length > 0 && (
         <div className="chat-citations">

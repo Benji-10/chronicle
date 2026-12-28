@@ -2172,7 +2172,22 @@ export const RETOUCH_SYSTEM_PROMPT = [
  *   CHRONICLE_AI_MODEL      default gpt-4o-mini (for Gemini e.g.
  *                           gemini-3.1-flash-lite)
  *   CHRONICLE_AI_TIMEOUT_MS default 9000 (raise it after Netlify bumps
- *                           the function timeout for the site)
+ *                           the function timeout for the site) — also the
+ *                           wall-clock budget the whole completion chain
+ *                           shares (see completeChatMessages)
+ *
+ * Reliability fallbacks — free-tier providers are busy sometimes, so one
+ * completion walks a chain of targets inside that budget (busy servers
+ * retry, fallback models and a fallback provider take over):
+ *   CHRONICLE_AI_FALLBACK_MODELS    comma-separated extra model IDs tried
+ *                                   on the primary key (e.g. a second,
+ *                                   lighter Gemini model)
+ *   CHRONICLE_AI_FALLBACK_API_KEY   a second provider key — its own quota
+ *                                   pool (another Google account's AI
+ *                                   Studio key, Groq, OpenRouter, …)
+ *   CHRONICLE_AI_FALLBACK_BASE_URL  default: the primary base URL
+ *   CHRONICLE_AI_FALLBACK_MODEL     default: the primary model
+ *   CHRONICLE_AI_FALLBACK_TIMEOUT_MS default: the primary timeout
  */
 export function readAiConfig(env) {
   const apiKey = trimmed(env, "CHRONICLE_AI_API_KEY") || null;
@@ -2183,12 +2198,34 @@ export function readAiConfig(env) {
   let timeoutMs = parseInt(trimmed(env, "CHRONICLE_AI_TIMEOUT_MS") || "9000", 10);
   if (!Number.isFinite(timeoutMs)) timeoutMs = 9000;
   timeoutMs = Math.max(1000, Math.min(timeoutMs, 55000));
+  const fallbackModels = (trimmed(env, "CHRONICLE_AI_FALLBACK_MODELS") || "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry && entry !== model);
+  let fallbackTimeoutMs = parseInt(
+    trimmed(env, "CHRONICLE_AI_FALLBACK_TIMEOUT_MS") || String(timeoutMs),
+    10,
+  );
+  if (!Number.isFinite(fallbackTimeoutMs)) fallbackTimeoutMs = timeoutMs;
+  const fallbackKey = trimmed(env, "CHRONICLE_AI_FALLBACK_API_KEY") || null;
+  const fallback = fallbackKey
+    ? {
+        apiKey: fallbackKey,
+        baseUrl: (
+          trimmed(env, "CHRONICLE_AI_FALLBACK_BASE_URL") || baseUrl
+        ).replace(/\/+$/, ""),
+        model: trimmed(env, "CHRONICLE_AI_FALLBACK_MODEL") || model,
+        timeoutMs: Math.max(1000, Math.min(fallbackTimeoutMs, 55000)),
+      }
+    : null;
   return {
     apiKey,
     baseUrl,
     model,
     timeoutMs,
     maxTokens: RETOUCH_MAX_TOKENS,
+    fallbackModels,
+    fallback,
   };
 }
 
@@ -2263,6 +2300,120 @@ export function isGeminiBaseUrl(baseUrl) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Provider chain — busy servers must not silence the AI features
+//
+// Free-tier providers (Google AI Studio above all) answer 429 or 503 for
+// a while most days, and time out under load. One completion therefore
+// walks a chain of targets — the primary model, its fallback models, a
+// whole fallback provider; a lone target gets one immediate retry —
+// inside ONE shared wall-clock budget, so a request can never spend the
+// platform's ~10 s on a provider that is not answering.
+
+/** Pause before repeating the same provider+model (busy spikes pass). */
+const AI_CHAIN_RETRY_DELAY_MS = 400;
+/** A further attempt needs at least this much of the budget left. */
+const AI_CHAIN_MIN_ATTEMPT_MS = 1500;
+/** Floor for one target's share when the budget splits across targets. */
+const AI_CHAIN_MIN_SHARE_MS = 2500;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The completion targets in order: the primary model, the fallback models
+ * on the same key, then the fallback provider. A lone target gets one
+ * immediate retry appended — a single fast refusal need not fail the
+ * request when busy providers usually recover within seconds.
+ */
+function aiProviderTargets(config) {
+  const primary = {
+    apiKey: config.apiKey,
+    baseUrl: config.baseUrl,
+    model: config.model,
+    timeoutMs: config.timeoutMs,
+  };
+  const targets = [primary];
+  for (const model of config.fallbackModels ?? []) {
+    if (model !== primary.model) targets.push({ ...primary, model });
+  }
+  if (config.fallback && config.fallback.apiKey) {
+    targets.push({
+      apiKey: config.fallback.apiKey,
+      baseUrl: config.fallback.baseUrl,
+      model: config.fallback.model,
+      timeoutMs: config.fallback.timeoutMs,
+    });
+  }
+  const distinct = targets.length;
+  if (distinct === 1) targets.push({ ...primary });
+  return { targets, distinct };
+}
+
+/** Same provider key, endpoint and model — i.e. an immediate retry. */
+function sameProviderTarget(a, b) {
+  return (
+    a.apiKey === b.apiKey && a.baseUrl === b.baseUrl && a.model === b.model
+  );
+}
+
+/**
+ * A failure worth another attempt: busy (429), overloaded (5xx), timed
+ * out, or the network broke. Request-shape errors (bad key, invalid JSON,
+ * empty completions) are not — repeating them cannot change the answer.
+ */
+function isTransientProviderError(err) {
+  if (!(err instanceof HttpError)) return true;
+  if (err.status === 503 || err.status === 504) return true;
+  const detail = err.detail ?? "";
+  return (
+    err.status === 502 &&
+    (/HTTP (429|5\d\d)/.test(detail) || /request failed/.test(detail))
+  );
+}
+
+/**
+ * The per-attempt timeout: the last target of a chain may spend whatever
+ * budget is left; earlier targets get an even share (with a floor) so a
+ * slow provider cannot eat the fallbacks' turn.
+ */
+function aiAttemptTimeoutMs(
+  target,
+  targets,
+  index,
+  distinct,
+  deadline,
+  overallMs,
+) {
+  let cap = target.timeoutMs ?? 9000;
+  if (distinct > 1 && index < targets.length - 1) {
+    cap = Math.min(
+      cap,
+      Math.max(AI_CHAIN_MIN_SHARE_MS, Math.floor(overallMs / distinct)),
+    );
+  }
+  return Math.max(0, Math.min(cap, deadline - Date.now()));
+}
+
+/**
+ * The error after every target failed. A single target rethrows its own
+ * error untouched (those messages are already user-facing); a chain
+ * answers one honest summary the UI can show next to a retry button.
+ */
+function aiChainError(failures, distinct) {
+  const last = failures[failures.length - 1];
+  if (!last) return new HttpError(502, "the AI provider failed");
+  if (distinct === 1) return last;
+  const detail = String(last.detail ?? last.message ?? "")
+    .replace(/\s+/g, " ")
+    .slice(0, 220);
+  return new HttpError(
+    isTransientProviderError(last) ? 503 : 502,
+    `the AI provider is busy right now — ${failures.length} attempts failed ` +
+      `across ${distinct} targets; the last said: ${detail}. This is ` +
+      `usually temporary — try again in a minute`,
+  );
+}
+
 /**
  * One completion. OpenAI-compatible chat-completions by default; Google
  * AI Studio base URLs are special-cased to Gemini's native API. Throws
@@ -2287,9 +2438,16 @@ export async function completeChat(
 
 /**
  * Multi-turn completion over an OpenAI-compatible or Gemini-native
- * provider — the transport behind chat. `messages` are {role: "user" |
- * "assistant", content}; Gemini maps assistant turns onto its "model"
- * role and consecutive same-role turns are merged defensively.
+ * provider — the transport behind chat, retouch and research. `messages`
+ * are {role: "user" | "assistant", content}; Gemini maps assistant turns
+ * onto its "model" role and consecutive same-role turns are merged
+ * defensively.
+ *
+ * Busy free-tier servers must not silence the AI: each target in the
+ * provider chain gets one attempt inside the shared wall-clock budget;
+ * transient failures (429, 5xx, timeouts) move on to the next target, a
+ * hopeless request-shape error on a single target is thrown verbatim,
+ * and an exhausted chain raises one honest "try again in a minute".
  */
 export async function completeChatMessages(
   config,
@@ -2310,31 +2468,80 @@ export async function completeChatMessages(
       turns.push({ role, content: message.content });
     }
   }
-  if (isGeminiBaseUrl(config.baseUrl)) {
-    return completeGemini(config, systemPrompt, turns, {
-      maxTokens,
-      temperature,
-    }, fetchImpl);
+  const { targets, distinct } = aiProviderTargets(config);
+  const overallMs = Math.max(1000, config.timeoutMs ?? 9000);
+  const deadline = Date.now() + overallMs;
+  const failures = [];
+  for (let index = 0; index < targets.length; index += 1) {
+    const target = targets[index];
+    if (index > 0) {
+      if (deadline - Date.now() < AI_CHAIN_MIN_ATTEMPT_MS) break;
+      if (sameProviderTarget(targets[index - 1], target)) {
+        await sleep(AI_CHAIN_RETRY_DELAY_MS);
+      }
+    }
+    try {
+      return await completeProviderAttempt(
+        target,
+        systemPrompt,
+        turns,
+        {
+          maxTokens,
+          temperature,
+          timeoutMs: aiAttemptTimeoutMs(
+            target,
+            targets,
+            index,
+            distinct,
+            deadline,
+            overallMs,
+          ),
+        },
+        fetchImpl,
+      );
+    } catch (err) {
+      failures.push(err);
+      if (distinct === 1 && !isTransientProviderError(err)) throw err;
+    }
+  }
+  throw aiChainError(failures, distinct);
+}
+
+/**
+ * One completion against one target — OpenAI's chat-completions wire
+ * format, or Gemini's native generateContent when the base URL says
+ * Google AI Studio. `options.timeoutMs` carries this attempt's share of
+ * the chain's overall budget.
+ */
+async function completeProviderAttempt(
+  target,
+  systemPrompt,
+  turns,
+  options,
+  fetchImpl,
+) {
+  if (isGeminiBaseUrl(target.baseUrl)) {
+    return completeGemini(target, systemPrompt, turns, options, fetchImpl);
   }
   const response = await providerFetch(
-    `${config.baseUrl}/chat/completions`,
+    `${target.baseUrl}/chat/completions`,
     {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        authorization: `Bearer ${config.apiKey}`,
+        authorization: `Bearer ${target.apiKey}`,
       },
       body: JSON.stringify({
-        model: config.model,
-        temperature,
-        max_tokens: maxTokens,
+        model: target.model,
+        temperature: options.temperature,
+        max_tokens: options.maxTokens,
         messages: [
           { role: "system", content: systemPrompt },
           ...turns,
         ],
       }),
     },
-    config.timeoutMs,
+    options.timeoutMs,
     fetchImpl,
   );
   if (!response.ok) await providerHttpError(response);
@@ -2381,7 +2588,7 @@ async function completeGemini(config, systemPrompt, turns, options, fetchImpl) {
         },
       }),
     },
-    config.timeoutMs,
+    options.timeoutMs ?? config.timeoutMs,
     fetchImpl,
   );
   if (!response.ok) await providerHttpError(response);
@@ -2404,12 +2611,12 @@ async function completeGemini(config, systemPrompt, turns, options, fetchImpl) {
 }
 
 /** Run a retouch through the injected completer or the real provider. */
-async function aiComplete(ai, systemPrompt, userText) {
+async function aiComplete(ai, systemPrompt, userText, fetchImpl) {
   if (typeof ai.complete === "function") {
     const out = await ai.complete(systemPrompt, userText);
     return typeof out === "string" ? out : "";
   }
-  return completeChat(ai, systemPrompt, userText);
+  return completeChat(ai, systemPrompt, userText, fetchImpl);
 }
 
 /**
@@ -2418,7 +2625,7 @@ async function aiComplete(ai, systemPrompt, userText) {
  * config, and finally flattens the conversation into one user turn so
  * old-style injected `complete` completers still work.
  */
-async function aiCompleteMessages(ai, systemPrompt, messages) {
+async function aiCompleteMessages(ai, systemPrompt, messages, fetchImpl) {
   if (typeof ai.completeMessages === "function") {
     const out = await ai.completeMessages(systemPrompt, messages);
     return typeof out === "string" ? out : "";
@@ -2429,10 +2636,16 @@ async function aiCompleteMessages(ai, systemPrompt, messages) {
     ai.apiKey &&
     ai.baseUrl
   ) {
-    return completeChatMessages(ai, systemPrompt, messages, {
-      maxTokens: CHAT_MAX_TOKENS,
-      temperature: 0.4,
-    });
+    return completeChatMessages(
+      ai,
+      systemPrompt,
+      messages,
+      {
+        maxTokens: CHAT_MAX_TOKENS,
+        temperature: 0.4,
+      },
+      fetchImpl,
+    );
   }
   const transcript = messages
     .map((m) => `${m.role === "assistant" ? "Assistant" : "User"}: ${m.content}`)
@@ -2511,7 +2724,7 @@ async function chatReply(repo, ai, embeddings, body, fetchImpl) {
   const messages = [...history, { role: "user", content: message }];
   let reply;
   try {
-    reply = await aiCompleteMessages(ai, system, messages);
+    reply = await aiCompleteMessages(ai, system, messages, fetchImpl);
   } catch (err) {
     if (err instanceof HttpError) throw err;
     throw new HttpError(502, `the chat failed: ${err.message}`);
@@ -2815,6 +3028,7 @@ export async function advanceResearchJob({
   web,
   id,
   nowSeconds,
+  fetchImpl,
 }) {
   const row = await repo.getResearchJob(id);
   if (!row) throw new HttpError(404, `research job not found: ${id}`);
@@ -2854,6 +3068,7 @@ export async function advanceResearchJob({
         ai,
         RESEARCH_PLAN_PROMPT,
         `Question: ${job.query}\n\nReturn the JSON object only.`,
+        fetchImpl,
       );
       const plan = parseResearchPlan(raw, job.query, useWeb);
       Object.assign(patch, {
@@ -2870,7 +3085,7 @@ export async function advanceResearchJob({
       const sources = [...job.sources];
       const seen = new Set(sources.map((s) => `${s.path}#${s.chunk_index ?? 0}`));
       for (const query of plan.note_queries ?? []) {
-        const context = await retrieveContext(repo, embeddings, query, 4);
+        const context = await retrieveContext(repo, embeddings, query, 4, fetchImpl);
         for (const item of context) {
           const key = `${item.path}#${item.chunkIndex ?? 0}`;
           if (seen.has(key)) continue;
@@ -2905,7 +3120,7 @@ export async function advanceResearchJob({
       const query = (plan.web_queries ?? [])[index] ?? job.query;
       let results = [];
       try {
-        results = await webSearch(web, query);
+        results = await webSearch(web, query, fetchImpl);
       } catch (err) {
         // One flaky search provider must not kill the job — the subquery
         // contributes nothing and the report still lands.
@@ -2949,8 +3164,12 @@ export async function advanceResearchJob({
             : `WEB — ${source.title} (${source.url})`;
         lines.push(`[${lines.length + 1}] ${label}\n${source.text ?? source.snippet ?? ""}`);
       }
-      const report = await aiComplete(ai, RESEARCH_REPORT_PROMPT,
-        `Question: ${job.query}\n\nSources:\n\n${lines.join("\n\n")}`);
+      const report = await aiComplete(
+        ai,
+        RESEARCH_REPORT_PROMPT,
+        `Question: ${job.query}\n\nSources:\n\n${lines.join("\n\n")}`,
+        fetchImpl,
+      );
       if (!report.trim()) {
         throw new HttpError(502, "the AI provider returned an empty report");
       }
@@ -3147,6 +3366,7 @@ export async function handleApi(req, deps = {}) {
           web: deps.web ?? readWebSearchConfig(process.env),
           id,
           nowSeconds: now(),
+          fetchImpl: deps.fetchImpl,
         });
         return applyCors(req, config, jsonResponse(200, job));
       }
@@ -3586,6 +3806,7 @@ export async function handleApi(req, deps = {}) {
           web,
           id,
           nowSeconds: now(),
+          fetchImpl: deps.fetchImpl,
         });
         if (job.status === "failed") {
           throw new HttpError(502, job.error ?? "the research could not start");
@@ -3656,7 +3877,12 @@ export async function handleApi(req, deps = {}) {
         }
         let rewritten;
         try {
-          rewritten = await aiComplete(ai, RETOUCH_SYSTEM_PROMPT, text);
+          rewritten = await aiComplete(
+            ai,
+            RETOUCH_SYSTEM_PROMPT,
+            text,
+            deps.fetchImpl,
+          );
         } catch (err) {
           if (err instanceof HttpError) throw err;
           throw new HttpError(502, `the retouch failed: ${err.message}`);

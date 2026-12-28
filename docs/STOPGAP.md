@@ -127,6 +127,32 @@ search, notes-only research) rather than half-working.
 | `CHRONICLE_AI_BASE_URL` | default `https://api.openai.com/v1`; a Google AI Studio URL routes to Gemini's native API |
 | `CHRONICLE_AI_TIMEOUT_MS` | default `9000` — keep under the function limit |
 
+Busy providers never silence the AI. One completion walks a **chain of
+targets** — the primary model, the fallback models on the same key, then a
+whole fallback provider; a lone provider gets one immediate retry — all
+inside the `CHRONICLE_AI_TIMEOUT_MS` wall-clock budget, so a request can't
+spend the platform's ~10 s on a server that isn't answering. Transient
+failures (429 rate limits, 5xx overloads, timeouts, network breaks) move on
+to the next target; a request-shape error on a single target (bad key,
+invalid response) still surfaces verbatim as before. When every target
+fails, the chat answers an honest "try again in a minute" — with a
+**Try again** button next to it.
+
+| Variable | Value |
+| ----- | ----- |
+| `CHRONICLE_AI_FALLBACK_MODELS` | comma-separated extra model IDs tried on the primary key (e.g. a lighter Gemini model) |
+| `CHRONICLE_AI_FALLBACK_API_KEY` | a second provider key — its own quota pool |
+| `CHRONICLE_AI_FALLBACK_BASE_URL` | default: the primary base URL — a second key for the same provider needs nothing else |
+| `CHRONICLE_AI_FALLBACK_MODEL` | default: the primary model |
+| `CHRONICLE_AI_FALLBACK_TIMEOUT_MS` | default: the primary timeout |
+
+Free ways to fill the chain: a second Google account's AI Studio key (same
+base URL, its own daily quota), Groq's free tier, an OpenRouter free model,
+or Cloudflare Workers AI's OpenAI-compatible endpoint (10,000 neurons/day
+free). With several targets the budget is shared — earlier targets get an
+even split (a 2.5 s floor each) and the last one whatever remains — so no
+single provider can eat the ten seconds.
+
 ### Semantic search (pgvector on Neon)
 
 Notes are chunked deterministically (title + heading trail prefixed), each
@@ -190,7 +216,10 @@ a note at three chunks per answer, so one long note can't crowd out the
 rest of the archive). Follow-ups keep
 context: the client sends the recent conversation with each message, so
 the server stays stateless (the history is cached in `localStorage`, and
-nothing about a chat is ever stored in the database).
+nothing about a chat is ever stored in the database). Completions answer
+from whatever target in the provider chain is healthy (see "AI
+capabilities"), and a failed send leaves a **Try again** button in place
+of a reply — one click resends the question.
 
 ### Research mode
 
@@ -212,6 +241,10 @@ record from what the web says.
 
 ### Free-tier honesty
 
+- Free AI providers are busy sometimes — that is what the completion
+  chain absorbs (see "AI capabilities"): a lone provider is retried
+  once, fallback models and a fallback provider take over, and what
+  survives to the user is an honest, retryable error instead of silence.
 - Netlify's free plan has no *background* functions, but scheduled
   functions (30 s each) are on it: that is what powers the overnight
   index tick. Research steps stay client-driven and embedding work rides

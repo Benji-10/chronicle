@@ -27,6 +27,16 @@
  *   CHRONICLE_AI_TIMEOUT_MS     default 9000 (sync functions are cut at
  *                               ~10 s unless Netlify raises the limit)
  *
+ * Reliability chain — busy free-tier providers never silence the AI: a
+ * completion retries transient failures (429, 5xx, timeouts), moves to
+ * fallback models and then a fallback provider, all inside the shared
+ * CHRONICLE_AI_TIMEOUT_MS budget (docs/STOPGAP.md, "AI capabilities"):
+ *   CHRONICLE_AI_FALLBACK_MODELS     extra model IDs on the primary key
+ *   CHRONICLE_AI_FALLBACK_API_KEY    second provider key (own quota pool)
+ *   CHRONICLE_AI_FALLBACK_BASE_URL   default: the primary base URL
+ *   CHRONICLE_AI_FALLBACK_MODEL      default: the primary model
+ *   CHRONICLE_AI_FALLBACK_TIMEOUT_MS default: the primary timeout
+ *
  * Semantic search (pgvector on Neon) — the same key powers embeddings when
  * the provider is Google AI Studio; any OpenAI-compatible /embeddings
  * endpoint works too:

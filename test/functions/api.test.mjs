@@ -17,6 +17,7 @@ import assert from "node:assert/strict";
 import {
   chunkNoteBody,
   completeChat,
+  completeChatMessages,
   handleApi,
   issueToken,
   parseNote,
@@ -206,7 +207,7 @@ function authConfig(overrides = {}) {
 }
 
 async function call(method, path, opts = {}) {
-  const { body, headers = {}, repo, auth, now, context, ai, embeddings, web, indexer } = opts;
+  const { body, headers = {}, repo, auth, now, context, ai, embeddings, web, indexer, fetchImpl } = opts;
   const init = { method, headers: { ...headers } };
   if (body !== undefined) {
     init.headers = { "content-type": "application/json", ...headers };
@@ -224,6 +225,7 @@ async function call(method, path, opts = {}) {
       embeddings,
       web,
       indexer,
+      fetchImpl,
     },
   );
   const json = await response.json().catch(() => null);
@@ -1270,6 +1272,8 @@ test("readAiConfig defaults and clamps", () => {
     model: "gpt-4o-mini",
     timeoutMs: 9000,
     maxTokens: RETOUCH_MAX_TOKENS,
+    fallbackModels: [],
+    fallback: null,
   });
   const custom = readAiConfig({
     CHRONICLE_AI_API_KEY: "sk-9",
@@ -1281,6 +1285,49 @@ test("readAiConfig defaults and clamps", () => {
   assert.equal(custom.baseUrl, "https://groq.example/v1");
   assert.equal(custom.model, "llama-3");
   assert.equal(custom.timeoutMs, 55000);
+});
+
+test("readAiConfig parses the reliability fallbacks", () => {
+  const models = readAiConfig({
+    CHRONICLE_AI_API_KEY: "pk",
+    CHRONICLE_AI_MODEL: "gemini-flash",
+    CHRONICLE_AI_FALLBACK_MODELS: " gemini-flash-lite, gemini-flash, ,other ",
+  });
+  assert.deepEqual(models.fallbackModels, ["gemini-flash-lite", "other"]);
+  assert.equal(models.fallback, null);
+
+  const full = readAiConfig({
+    CHRONICLE_AI_API_KEY: "pk",
+    CHRONICLE_AI_BASE_URL: "https://a.example/v1/",
+    CHRONICLE_AI_MODEL: "m",
+    CHRONICLE_AI_TIMEOUT_MS: "12000",
+    CHRONICLE_AI_FALLBACK_API_KEY: "fk",
+    CHRONICLE_AI_FALLBACK_BASE_URL: "https://b.example/v1/",
+    CHRONICLE_AI_FALLBACK_MODEL: "fm",
+    CHRONICLE_AI_FALLBACK_TIMEOUT_MS: "30000",
+  });
+  assert.deepEqual(full.fallback, {
+    apiKey: "fk",
+    baseUrl: "https://b.example/v1",
+    model: "fm",
+    timeoutMs: 30000,
+  });
+
+  // Defaults: the fallback provider inherits the primary's endpoint,
+  // model and timeout unless told otherwise — a second key for the same
+  // provider (its own quota pool) needs no other settings.
+  const inherited = readAiConfig({
+    CHRONICLE_AI_API_KEY: "pk",
+    CHRONICLE_AI_MODEL: "m",
+    CHRONICLE_AI_TIMEOUT_MS: "7000",
+    CHRONICLE_AI_FALLBACK_API_KEY: "fk",
+  });
+  assert.deepEqual(inherited.fallback, {
+    apiKey: "fk",
+    baseUrl: "https://api.openai.com/v1",
+    model: "m",
+    timeoutMs: 7000,
+  });
 });
 
 test("completeChat speaks OpenAI-compatible chat completions", async () => {
@@ -1386,6 +1433,149 @@ test("completeChat maps provider errors and timeouts", async () => {
       ),
     (err) => err.status === 504 && /timed out/.test(err.detail),
   );
+});
+
+test("completeChatMessages retries a lone busy provider once", async () => {
+  const models = [];
+  const fetchStub = async (url, init) => {
+    models.push(JSON.parse(init.body).model);
+    if (models.length === 1) {
+      return new Response(JSON.stringify({ error: "quota" }), { status: 429 });
+    }
+    return new Response(
+      JSON.stringify({ choices: [{ message: { content: "recovered" } }] }),
+    );
+  };
+  const config = { apiKey: "k", baseUrl: "https://p/v1", model: "m", timeoutMs: 8000 };
+  const out = await completeChatMessages(
+    config,
+    "s",
+    [{ role: "user", content: "u" }],
+    {},
+    fetchStub,
+  );
+  assert.equal(out, "recovered");
+  assert.deepEqual(models, ["m", "m"]);
+});
+
+test("completeChatMessages falls through fallback models on a busy provider", async () => {
+  const seen = [];
+  const fetchStub = async (url, init) => {
+    const body = JSON.parse(init.body);
+    seen.push(body.model);
+    if (body.model === "big") {
+      return new Response("overloaded", { status: 503 });
+    }
+    return new Response(
+      JSON.stringify({ choices: [{ message: { content: "from lite" } }] }),
+    );
+  };
+  const config = {
+    apiKey: "k",
+    baseUrl: "https://p/v1",
+    model: "big",
+    timeoutMs: 8000,
+    fallbackModels: ["lite"],
+  };
+  const out = await completeChatMessages(
+    config,
+    "s",
+    [{ role: "user", content: "u" }],
+    {},
+    fetchStub,
+  );
+  assert.equal(out, "from lite");
+  assert.deepEqual(seen, ["big", "lite"]);
+});
+
+test("completeChatMessages falls over to the fallback provider", async () => {
+  const seen = [];
+  const fetchStub = async (url, init) => {
+    seen.push({
+      url,
+      key: init.headers.authorization,
+      model: JSON.parse(init.body).model,
+    });
+    if (url.startsWith("https://primary/")) {
+      return new Response("rate limited", { status: 429 });
+    }
+    return new Response(
+      JSON.stringify({ choices: [{ message: { content: "from fallback" } }] }),
+    );
+  };
+  const config = {
+    apiKey: "pk",
+    baseUrl: "https://primary/v1",
+    model: "pm",
+    timeoutMs: 8000,
+    fallback: {
+      apiKey: "fk",
+      baseUrl: "https://fallback/v1",
+      model: "fm",
+      timeoutMs: 8000,
+    },
+  };
+  const out = await completeChatMessages(
+    config,
+    "s",
+    [{ role: "user", content: "u" }],
+    {},
+    fetchStub,
+  );
+  assert.equal(out, "from fallback");
+  assert.deepEqual(
+    seen.map((s) => s.model),
+    ["pm", "fm"],
+  );
+  assert.equal(seen[1].url, "https://fallback/v1/chat/completions");
+  assert.equal(seen[1].key, "Bearer fk");
+});
+
+test("an exhausted chain answers one honest busy error (503)", async () => {
+  const fetchStub = async () => new Response("overloaded", { status: 503 });
+  const config = {
+    apiKey: "k",
+    baseUrl: "https://p/v1",
+    model: "m",
+    timeoutMs: 3000,
+    fallbackModels: ["m2"],
+    fallback: { apiKey: "k2", baseUrl: "https://p/v1", model: "m3", timeoutMs: 3000 },
+  };
+  await assert.rejects(
+    () =>
+      completeChatMessages(
+        config,
+        "s",
+        [{ role: "user", content: "u" }],
+        {},
+        fetchStub,
+      ),
+    (err) =>
+      err.status === 503 &&
+      /3 attempts failed across 3 targets/.test(err.detail) &&
+      /try again in a minute/.test(err.detail),
+  );
+});
+
+test("request-shape failures on a single target stay verbatim (no retry)", async () => {
+  let calls = 0;
+  const fetchStub = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ error: "bad key" }), { status: 401 });
+  };
+  const config = { apiKey: "k", baseUrl: "https://p/v1", model: "m", timeoutMs: 8000 };
+  await assert.rejects(
+    () =>
+      completeChatMessages(
+        config,
+        "s",
+        [{ role: "user", content: "u" }],
+        {},
+        fetchStub,
+      ),
+    (err) => err.status === 502 && /HTTP 401/.test(err.detail),
+  );
+  assert.equal(calls, 1);
 });
 
 // ---------------------------------------------------------------------------
@@ -1699,6 +1889,37 @@ test("chat reads deep into a long note, past the old 1,200-character opening", a
   // The chunk carrying the deep fact — not just the note's opening —
   // reached the model.
   assert.match(captured.system, /ZEPHYR-4711/);
+});
+
+test("chat survives a busy provider: one refusal, then the answer", async () => {
+  const repo = makeFakeRepo([
+    ["People/Jane.md", "---\ntype: person\n---\n\n# Jane\n\nLoves ramen.\n"],
+  ]);
+  const session = await signed({ repo });
+  const calls = [];
+  const fetchStub = async () => {
+    calls.push(calls.length);
+    if (calls.length === 1) {
+      return new Response(JSON.stringify({ error: "busy" }), { status: 503 });
+    }
+    return new Response(
+      JSON.stringify({ choices: [{ message: { content: "Jane loves ramen [1]." } }] }),
+    );
+  };
+  const res = await json(
+    "POST",
+    "/api/ai/chat",
+    { message: "what does jane love?" },
+    {
+      headers: session.headers,
+      repo,
+      ai: { apiKey: "k", baseUrl: "https://p/v1", model: "m", timeoutMs: 8000 },
+      fetchImpl: fetchStub,
+    },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.json.reply, "Jane loves ramen [1].");
+  assert.equal(calls.length, 2, "the refusal should have been retried once");
 });
 
 // ---------------------------------------------------------------------------
