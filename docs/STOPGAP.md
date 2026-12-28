@@ -219,7 +219,13 @@ the server stays stateless (the history is cached in `localStorage`, and
 nothing about a chat is ever stored in the database). Completions answer
 from whatever target in the provider chain is healthy (see "AI
 capabilities"), and a failed send leaves a **Try again** button in place
-of a reply — one click resends the question.
+of a reply — one click resends the question. The links come first: the
+panel races a retrieval-only call (`POST /ai/chat/sources` — no LLM, no
+AI key, same session auth) against the completion and renders the
+numbered Sources the moment the archive has been searched, so they are
+on screen while the model is still thinking and stay up when a busy
+provider makes the reply fail; a successful reply then re-syncs the list
+to exactly the chunks it cited.
 
 ### Research mode
 

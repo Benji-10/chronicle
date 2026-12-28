@@ -3,6 +3,7 @@ import type {
   ArchiveStats,
   Backlink,
   BrokenLink,
+  ChatCitation,
   ChatResponse,
   GraphData,
   MediaPhoto,
@@ -419,6 +420,23 @@ export const api = {
       response,
       (body) => typeof (body as ChatResponse).reply === "string",
     );
+  },
+  /**
+   * The retrieval half of chat (POST /api/ai/chat/sources): the numbered
+   * sources a question will be answered from, before — and independently
+   * of — the LLM reply. slowFetch too: a busy embeddings provider can
+   * make even retrieval take seconds (it falls back to keyword there).
+   */
+  chatSources: async (message: string): Promise<ChatCitation[]> => {
+    const response = await slowFetch(
+      "/api/ai/chat/sources",
+      jsonInit("POST", { message }),
+    );
+    const parsed = await parseJsonBody<{ citations: ChatCitation[] }>(
+      response,
+      (body) => Array.isArray((body as { citations?: unknown }).citations),
+    );
+    return parsed.citations;
   },
   /** Research mode (spec §6.4): durable jobs — create, step, cancel, list. */
   researchCreate: async (query: string, includeWeb: boolean): Promise<ResearchJob> => {

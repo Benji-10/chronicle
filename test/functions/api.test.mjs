@@ -1807,6 +1807,63 @@ test("chat answers from retrieved notes with numbered citations", async () => {
   assert.match(captured.user, /what does jane love\?/);
 });
 
+test("chat sources: the links arrive without the LLM — even unconfigured", async () => {
+  const repo = makeFakeRepo([
+    ["People/Jane.md", "---\ntype: person\n---\n\n# Jane\n\nLoves ramen nights in Tokyo.\n"],
+  ]);
+  const anonymous = await json("POST", "/api/ai/chat/sources", { message: "hi" });
+  assert.equal(anonymous.status, 401);
+
+  const session = await signed({ repo });
+  // No `ai` injected at all — retrieval is a note feature, not an AI one,
+  // so the links land even while the provider is busy or unconfigured.
+  const res = await json(
+    "POST",
+    "/api/ai/chat/sources",
+    { message: "what does jane love?" },
+    { headers: session.headers, repo },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.json.citations.length, 1);
+  assert.equal(res.json.citations[0].n, 1);
+  assert.equal(res.json.citations[0].path, "People/Jane.md");
+  assert.equal(res.json.citations[0].title, "Jane");
+  assert.ok(typeof res.json.citations[0].snippet === "string");
+
+  // The numbered sources are exactly what a full chat turn cites: the
+  // reply's [1] chips point at the same list the panel already showed.
+  const ai = {
+    model: "mini-test",
+    async complete() {
+      return "She loves ramen nights [1].";
+    },
+  };
+  const answer = await json(
+    "POST",
+    "/api/ai/chat",
+    { message: "what does jane love?" },
+    { headers: session.headers, repo, ai },
+  );
+  assert.equal(answer.status, 200);
+  assert.deepEqual(answer.json.citations, res.json.citations);
+
+  // Same input validation as the full turn.
+  const missing = await json(
+    "POST",
+    "/api/ai/chat/sources",
+    {},
+    { headers: session.headers, repo },
+  );
+  assert.equal(missing.status, 400);
+  const tooLong = await json(
+    "POST",
+    "/api/ai/chat/sources",
+    { message: "x".repeat(4001) },
+    { headers: session.headers, repo },
+  );
+  assert.equal(tooLong.status, 413);
+});
+
 test("chat keeps conversation context and validates the input", async () => {
   const repo = makeFakeRepo([
     ["People/Jane.md", "---\ntype: person\n---\n\n# Jane\n\nLoves ramen nights.\n"],

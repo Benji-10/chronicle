@@ -2700,8 +2700,18 @@ export function sanitizeChatHistory(value) {
   return turns;
 }
 
-/** One chat turn end to end (retrieval → prompt → provider → citations). */
-async function chatReply(repo, ai, embeddings, body, fetchImpl) {
+/** Numbered citations for the chunks a chat answer is grounded in. */
+function chatCitations(context) {
+  return context.map((c, i) => ({
+    n: i + 1,
+    path: c.path,
+    title: c.title,
+    snippet: excerptOf(c.text, 180),
+  }));
+}
+
+/** Validate a chat request body; returns the trimmed message. */
+function chatMessageFromBody(body) {
   const message = typeof body.message === "string" ? body.message.trim() : "";
   if (!message) throw new HttpError(400, "message is required");
   if (message.length > CHAT_MAX_MESSAGE_CHARS) {
@@ -2711,6 +2721,24 @@ async function chatReply(repo, ai, embeddings, body, fetchImpl) {
         `(limit ${CHAT_MAX_MESSAGE_CHARS})`,
     );
   }
+  return message;
+}
+
+/**
+ * The retrieval half of a chat turn alone (POST /ai/chat/sources): the
+ * numbered sources a question will be answered from, with no LLM call
+ * and no AI key needed — the links land on screen while the completion
+ * is still thinking, and stay up when a busy provider fails the reply.
+ */
+export async function chatSources(repo, embeddings, body, fetchImpl) {
+  const message = chatMessageFromBody(body);
+  const context = await retrieveContext(repo, embeddings, message, 6, fetchImpl);
+  return { citations: chatCitations(context) };
+}
+
+/** One chat turn end to end (retrieval → prompt → provider → citations). */
+async function chatReply(repo, ai, embeddings, body, fetchImpl) {
+  const message = chatMessageFromBody(body);
   const history = sanitizeChatHistory(body.history);
   const context = await retrieveContext(repo, embeddings, message, 6, fetchImpl);
   const contextBlock = context
@@ -2734,12 +2762,7 @@ async function chatReply(repo, ai, embeddings, body, fetchImpl) {
   }
   return {
     reply,
-    citations: context.map((c, i) => ({
-      n: i + 1,
-      path: c.path,
-      title: c.title,
-      snippet: excerptOf(c.text, 180),
-    })),
+    citations: chatCitations(context),
     model: ai.model ?? null,
   };
 }
@@ -3898,6 +3921,22 @@ export async function handleApi(req, deps = {}) {
             model: ai.model ?? null,
           }),
         );
+      }
+
+      case "POST /ai/chat/sources": {
+        // Retrieval only — no LLM, no AI key, same session auth: the
+        // links land while the completion is still thinking and stay up
+        // when a busy provider fails the reply.
+        const body = await readJson(req);
+        const embeddings =
+          deps.embeddings ?? readEmbeddingsConfig(process.env);
+        const result = await chatSources(
+          needRepo(deps.repo),
+          embeddings,
+          body,
+          deps.fetchImpl,
+        );
+        return applyCors(req, config, jsonResponse(200, result));
       }
 
       case "POST /ai/chat": {

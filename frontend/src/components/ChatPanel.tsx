@@ -49,6 +49,8 @@ export default function ChatPanel({ status }: { status: AiStatus | null }) {
   const [error, setError] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [lastCitations, setLastCitations] = useState<ChatResponse["citations"]>([]);
+  /** Monotonic id of the newest ask — late async answers only render if still newest. */
+  const askIdRef = useRef(0);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
 
@@ -63,22 +65,36 @@ export default function ChatPanel({ status }: { status: AiStatus | null }) {
 
   /**
    * Send one question after `base` (the turns before it) — shared by the
-   * form and by the retry button: the backend retries and falls through
-   * its provider chain, so a remaining failure is usually one click away
-   * from a provider that has caught its breath.
+   * form and by the retry button. Links first: the retrieval-only
+   * sources call races the completion, so the numbered Sources render
+   * the moment the archive has been searched — while the LLM is still
+   * thinking — and stay up when a busy provider makes the reply fail
+   * (the Try again button then fetches just the summary).
    */
   const ask = async (message: string, base: Turn[]) => {
+    const askId = ++askIdRef.current;
     setBusy(true);
     setError(null);
     setFailed(null);
     setLastCitations([]);
     setTurns([...base, { role: "user", content: message }]);
+    // The links race the reply; a late or failed fetch changes nothing —
+    // a successful answer re-syncs the list to exactly what it cited.
+    void api.chatSources(message).then(
+      (citations) => {
+        if (askId === askIdRef.current) setLastCitations(citations);
+      },
+      () => {
+        /* sources are a bonus, not a requirement */
+      },
+    );
     try {
       const history = base.slice(-12).map((turn) => ({
         role: turn.role,
         content: turn.content,
       }));
       const answer = await api.chat(message, history);
+      if (askId !== askIdRef.current) return;
       setTurns([
         ...base,
         { role: "user", content: message },
@@ -86,6 +102,7 @@ export default function ChatPanel({ status }: { status: AiStatus | null }) {
       ]);
       setLastCitations(answer.citations);
     } catch (err) {
+      if (askId !== askIdRef.current) return;
       const detail =
         err instanceof ApiError ? err.message : "The chat request failed.";
       setError(detail);
@@ -96,7 +113,7 @@ export default function ChatPanel({ status }: { status: AiStatus | null }) {
         setFailed(message);
       }
     } finally {
-      setBusy(false);
+      if (askId === askIdRef.current) setBusy(false);
     }
   };
 
@@ -120,6 +137,7 @@ export default function ChatPanel({ status }: { status: AiStatus | null }) {
   };
 
   const clear = () => {
+    askIdRef.current += 1;
     setTurns([]);
     setLastCitations([]);
     setError(null);
