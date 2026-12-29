@@ -27,6 +27,8 @@ import {
   readEmbeddingsConfig,
   readWebSearchConfig,
   webSearchAvailable,
+  tightenEmbeddings,
+  CHAT_RETRIEVAL_EMBEDDINGS_TIMEOUT_MS,
   bm25Scores,
   bm25ChunkScores,
   dumpNote,
@@ -1862,6 +1864,73 @@ test("chat sources: the links arrive without the LLM — even unconfigured", asy
     { headers: session.headers, repo },
   );
   assert.equal(tooLong.status, 413);
+});
+
+test("chat retrieval runs on a tight embeddings budget", () => {
+  const provider = readEmbeddingsConfig({
+    CHRONICLE_EMBEDDINGS_API_KEY: "key",
+    CHRONICLE_EMBEDDINGS_TIMEOUT_MS: "9000",
+  });
+  const tight = tightenEmbeddings(provider);
+  assert.equal(tight.timeoutMs, CHAT_RETRIEVAL_EMBEDDINGS_TIMEOUT_MS);
+  assert.equal(tight.apiKey, provider.apiKey);
+  assert.equal(tight.model, provider.model);
+  assert.equal(tight.baseUrl, provider.baseUrl);
+  // A tighter operator setting is respected, never widened.
+  assert.equal(
+    tightenEmbeddings({ ...provider, timeoutMs: 1200 }).timeoutMs,
+    1200,
+  );
+  // Injected embedders are in-process doubles — passed through untouched.
+  const injected = { embed: async (texts) => texts.map(() => [0.25, 0.5]) };
+  assert.equal(tightenEmbeddings(injected), injected);
+});
+
+test("chat sources answer fast even when the embeddings provider hangs", async () => {
+  const repo = makeFakeRepo([
+    [
+      "People/Jane.md",
+      "---\ntype: person\n---\n\n# Jane\n\nLoves ramen nights in Tokyo.\n",
+    ],
+  ]);
+  const session = await signed({ repo });
+  const startedAt = Date.now();
+  const res = await json(
+    "POST",
+    "/api/ai/chat/sources",
+    { message: "what does jane love?" },
+    {
+      headers: session.headers,
+      repo,
+      // A provider configured with the full 9 s budget…
+      embeddings: {
+        apiKey: "key",
+        baseUrl: "https://embed.example/v1",
+        model: "text-embedding-3-small",
+        dim: 768,
+        timeoutMs: 9000,
+        maxBatch: 64,
+      },
+      // …behind a fetch that never answers until its signal aborts —
+      // exactly a hung provider.
+      fetchImpl: (_url, init = {}) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () =>
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+          );
+        }),
+    },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.json.citations.length, 1);
+  assert.equal(res.json.citations[0].path, "People/Jane.md");
+  // …and the endpoint still answered within seconds, on keyword ranking:
+  // the links can never be held hostage by a busy provider.
+  const elapsedMs = Date.now() - startedAt;
+  assert.ok(
+    elapsedMs < 5000,
+    `sources took ${elapsedMs}ms — the tight budget did not apply`,
+  );
 });
 
 test("chat keeps conversation context and validates the input", async () => {

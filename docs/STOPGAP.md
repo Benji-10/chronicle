@@ -167,7 +167,7 @@ a provider outage is logged and skipped, never a failed save.
 | `CHRONICLE_EMBEDDINGS_API_KEY` | falls back to `CHRONICLE_AI_API_KEY` — one AI Studio key covers everything |
 | `CHRONICLE_EMBEDDINGS_BASE_URL` | falls back to `CHRONICLE_AI_BASE_URL` |
 | `CHRONICLE_EMBEDDINGS_MODEL` | Gemini host default `text-embedding-004`, otherwise `text-embedding-3-small` (both projected to 768 dimensions, the fixed column size) |
-| `CHRONICLE_EMBEDDINGS_TIMEOUT_MS` | default `9000` |
+| `CHRONICLE_EMBEDDINGS_TIMEOUT_MS` | default `9000` (chat retrieval clamps to ~2.5 s, then keyword ranking) |
 
 `note_chunks` is a derived, disposable index: chunks are recomputed from
 `notes.content`, unchanged chunks (by hash) are never re-embedded, and
@@ -225,7 +225,11 @@ AI key, same session auth) against the completion and renders the
 numbered Sources the moment the archive has been searched, so they are
 on screen while the model is still thinking and stay up when a busy
 provider makes the reply fail; a successful reply then re-syncs the list
-to exactly the chunks it cited.
+to exactly the chunks it cited. Retrieval itself runs on a tight
+embeddings budget (~2.5 s, keyword ranking after that), so a hanging
+embeddings provider can never eat the function's ~10 s limit — the
+links land even in a busy spell, and the completion keeps most of the
+budget for itself.
 
 ### Research mode
 
