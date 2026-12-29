@@ -49,8 +49,14 @@ export default function ChatPanel({ status }: { status: AiStatus | null }) {
   const [error, setError] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [lastCitations, setLastCitations] = useState<ChatResponse["citations"]>([]);
+  /** True when the racing sources call itself failed (nothing to show). */
+  const [sourcesFailed, setSourcesFailed] = useState(false);
   /** Monotonic id of the newest ask — late async answers only render if still newest. */
   const askIdRef = useRef(0);
+  /** The ask whose reply already re-synced its citations: a late sources
+   * call for that ask must not overwrite them — the reply's [n] chips and
+   * the Sources list stay in step. */
+  const answeredAskRef = useRef(0);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
 
@@ -69,7 +75,10 @@ export default function ChatPanel({ status }: { status: AiStatus | null }) {
    * sources call races the completion, so the numbered Sources render
    * the moment the archive has been searched — while the LLM is still
    * thinking — and stay up when a busy provider makes the reply fail
-   * (the Try again button then fetches just the summary).
+   * (the Try again button then fetches just the summary). A reply that
+   * already landed owns the list: its citations stay put when the
+   * racing call resolves late; a failed sources call leaves a quiet
+   * note instead of silence.
    */
   const ask = async (message: string, base: Turn[]) => {
     const askId = ++askIdRef.current;
@@ -77,15 +86,19 @@ export default function ChatPanel({ status }: { status: AiStatus | null }) {
     setError(null);
     setFailed(null);
     setLastCitations([]);
+    setSourcesFailed(false);
     setTurns([...base, { role: "user", content: message }]);
-    // The links race the reply; a late or failed fetch changes nothing —
-    // a successful answer re-syncs the list to exactly what it cited.
+    // The links race the reply: a failed fetch only leaves a quiet note
+    // (a successful answer still cites its sources), and a late one never
+    // overwrites the citations the answer re-synced.
     void api.chatSources(message).then(
       (citations) => {
-        if (askId === askIdRef.current) setLastCitations(citations);
+        if (askId === askIdRef.current && askId !== answeredAskRef.current) {
+          setLastCitations(citations);
+        }
       },
       () => {
-        /* sources are a bonus, not a requirement */
+        if (askId === askIdRef.current) setSourcesFailed(true);
       },
     );
     try {
@@ -95,6 +108,7 @@ export default function ChatPanel({ status }: { status: AiStatus | null }) {
       }));
       const answer = await api.chat(message, history);
       if (askId !== askIdRef.current) return;
+      answeredAskRef.current = askId;
       setTurns([
         ...base,
         { role: "user", content: message },
@@ -140,6 +154,7 @@ export default function ChatPanel({ status }: { status: AiStatus | null }) {
     askIdRef.current += 1;
     setTurns([]);
     setLastCitations([]);
+    setSourcesFailed(false);
     setError(null);
     setFailed(null);
   };
@@ -191,6 +206,13 @@ export default function ChatPanel({ status }: { status: AiStatus | null }) {
               </button>
             </>
           )}
+        </p>
+      )}
+
+      {sourcesFailed && lastCitations.length === 0 && !busy && (
+        <p className="muted chat-sources-note">
+          The sources list could not load for this question — the reply
+          will still cite them when it succeeds.
         </p>
       )}
 
